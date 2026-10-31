@@ -96,7 +96,7 @@ func (r *PlayerRepository) List(ctx context.Context, filter PlayerFilter) ([]ent
 		query = query.Offset(offset).Limit(filter.Limit)
 	}
 
-	err := query.Find(&players).Error
+	err := query.Omit("json_detail").Find(&players).Error
 	return players, err
 }
 
