@@ -2,10 +2,11 @@ package wechat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -13,14 +14,25 @@ import (
 
 	"o2stock-crawler/internal/config"
 	"o2stock-crawler/internal/entity"
+	"o2stock-crawler/internal/logger"
 )
 
 const (
-	tokenURL   = "https://api.weixin.qq.com/cgi-bin/token"
-	sendSubURL = "https://api.weixin.qq.com/cgi-bin/message/subscribe/send"
+	tokenURL        = "https://api.weixin.qq.com/cgi-bin/token"
+	sendSubURL      = "https://api.weixin.qq.com/cgi-bin/message/subscribe/send"
+	code2SessionURL = "https://api.weixin.qq.com/sns/jscode2session"
 )
 
-// Client 微信小程序 API 客户端（access_token 缓存 + 订阅消息发送）
+// Code2SessionResp 微信 jscode2session 接口响应。
+type Code2SessionResp struct {
+	OpenID     string `json:"openid"`
+	SessionKey string `json:"session_key"`
+	UnionID    string `json:"unionid"`
+	ErrCode    int    `json:"errcode"`
+	ErrMsg     string `json:"errmsg"`
+}
+
+// Client 微信小程序 API 客户端（access_token 缓存 + 登录 + 订阅消息发送）
 type Client struct {
 	cfg       config.WechatConfig
 	mu        sync.Mutex
@@ -44,8 +56,53 @@ type tokenResponse struct {
 	ErrMsg      string `json:"errmsg"`
 }
 
+// Code2Session 使用登录凭证 code 换取微信 openid/session_key（带超时与 context）。
+func (c *Client) Code2Session(ctx context.Context, code string) (*Code2SessionResp, error) {
+	if c.cfg.AppID == "" || c.cfg.AppSecret == "" {
+		return nil, fmt.Errorf("missing wechat config")
+	}
+	u, err := url.Parse(code2SessionURL)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("appid", c.cfg.AppID)
+	q.Set("secret", c.cfg.AppSecret)
+	q.Set("js_code", code)
+	q.Set("grant_type", "authorization_code")
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.httpc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wechat code2session http status: %d", resp.StatusCode)
+	}
+
+	var result Code2SessionResp
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+	slog.DebugContext(ctx, "wechat code2session completed",
+		slog.String("module", "wechat"),
+		slog.String("openid_masked", logger.MaskSecret(result.OpenID)),
+		slog.Bool("has_unionid", result.UnionID != ""),
+	)
+	if result.ErrCode != 0 {
+		return nil, fmt.Errorf("wechat api error: %d %s", result.ErrCode, result.ErrMsg)
+	}
+	return &result, nil
+}
+
 // getToken 获取 access_token（带缓存，提前 5 分钟刷新）
-func (c *Client) getToken() (string, error) {
+func (c *Client) getToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -53,20 +110,30 @@ func (c *Client) getToken() (string, error) {
 		return c.token, nil
 	}
 
-	u, _ := url.Parse(tokenURL)
+	u, err := url.Parse(tokenURL)
+	if err != nil {
+		return "", err
+	}
 	q := u.Query()
 	q.Set("grant_type", "client_credential")
 	q.Set("appid", c.cfg.AppID)
 	q.Set("secret", c.cfg.AppSecret)
 	u.RawQuery = q.Encode()
 
-	resp, err := c.httpc.Get(u.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.httpc.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
 		return "", err
@@ -98,7 +165,12 @@ type SubscribeData map[string]struct {
 
 // SendSubscribe 发送订阅消息
 func (c *Client) SendSubscribe(openID, templateID, page string, data SubscribeData) error {
-	token, err := c.getToken()
+	return c.SendSubscribeWithContext(context.Background(), openID, templateID, page, data)
+}
+
+// SendSubscribeWithContext 发送订阅消息（支持 context 取消与超时控制）
+func (c *Client) SendSubscribeWithContext(ctx context.Context, openID, templateID, page string, data SubscribeData) error {
+	token, err := c.getToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -110,15 +182,27 @@ func (c *Client) SendSubscribe(openID, templateID, page string, data SubscribeDa
 		"page":        page,
 		"data":        data,
 	}
-	raw, _ := json.Marshal(body)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
 
-	resp, err := c.httpc.Post(reqURL, "application/json", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpc.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 
-	b, _ := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
 	var sr SubscribeSendResp
 	if err := json.Unmarshal(b, &sr); err != nil {
 		return err
@@ -179,10 +263,6 @@ func (c *Client) SendPriceNotifyForItem(openID, currentPrice, costPrice, remark 
 }
 
 // SendLineupNotify 发送阵容推荐订阅通知
-// thing1: 类型 (今日NBA阵容推荐)
-// time2: 时间 (YYYY-MM-DD HH:mm:ss)
-// short_thing4: 我的预测 (预测总战力：258)
-// thing5: 温馨提示 (点击查看阵容明细)
 func (c *Client) SendLineupNotify(openID, templateID, page string, totalPower float64) error {
 	if templateID == "" {
 		return fmt.Errorf("lineup subscribe template id is empty")
@@ -198,6 +278,12 @@ func (c *Client) SendLineupNotify(openID, templateID, page string, totalPower fl
 		"thing3": {Value: fmt.Sprintf("预测战力：%.0f", totalPower) + "\n点击查看推荐阵容明细"},
 	}
 
-	log.Printf("[wechat] send lineup notify: openID=%s templateID=%s page=%s data=%v", openID, templateID, page, data)
+	slog.Debug("sending lineup notify",
+		slog.String("module", "wechat"),
+		slog.String("openid_masked", logger.MaskSecret(openID)),
+		slog.String("template_id", templateID),
+		slog.String("page", page),
+		slog.Float64("total_power", totalPower),
+	)
 	return c.SendSubscribe(openID, templateID, page, data)
 }

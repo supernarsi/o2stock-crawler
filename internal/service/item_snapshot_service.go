@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"math"
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db"
@@ -104,7 +104,7 @@ func (s *ItemSnapshotService) insertItemHistory(ctx context.Context, tx *gorm.DB
 
 // SyncAllItemsPriceChanges 计算并回写所有道具的 1d/7d 涨跌幅到 items 表（p_i_history 无涨跌幅字段）
 func (s *ItemSnapshotService) SyncAllItemsPriceChanges(ctx context.Context, _ string) error {
-	log.Printf(">>> 开始同步道具价格涨跌幅 <<<")
+	slog.InfoContext(ctx, "start syncing item price changes", slog.String("module", "item_snapshot"))
 	startTime := time.Now()
 
 	itemRepo := repositories.NewItemRepository(s.db.DB)
@@ -124,7 +124,10 @@ func (s *ItemSnapshotService) SyncAllItemsPriceChanges(ctx context.Context, _ st
 
 	total := len(items)
 	successCount := 0
-	log.Printf("找到道具数量: %d", total)
+	slog.DebugContext(ctx, "loaded items for price change sync",
+		slog.String("module", "item_snapshot"),
+		slog.Int("total", total),
+	)
 
 	for _, item := range items {
 		pc1d := 0.0
@@ -139,13 +142,22 @@ func (s *ItemSnapshotService) SyncAllItemsPriceChanges(ctx context.Context, _ st
 		pc7d = roundFloat(pc7d*100, 2)
 
 		if err := itemRepo.UpdatePriceChanges(ctx, item.ItemID, pc1d, pc7d); err != nil {
-			log.Printf("[ItemID: %d] 更新涨跌幅失败: %v", item.ItemID, err)
+			slog.ErrorContext(ctx, "update item price changes failed",
+				slog.String("module", "item_snapshot"),
+				slog.Uint64("item_id", uint64(item.ItemID)),
+				slog.Any("err", err),
+			)
 		} else {
 			successCount++
 		}
 	}
 
-	log.Printf(">>> 同步道具价格涨跌幅完成，耗时: %v, 总数: %d, 成功: %d <<<", time.Since(startTime), total, successCount)
+	slog.InfoContext(ctx, "sync item price changes completed",
+		slog.String("module", "item_snapshot"),
+		slog.Duration("elapsed", time.Since(startTime)),
+		slog.Int("total", total),
+		slog.Int("success", successCount),
+	)
 	return nil
 }
 

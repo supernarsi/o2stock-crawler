@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -54,9 +54,11 @@ func (a *API) Players() http.HandlerFunc {
 
 		players, err := a.playersService.ListPlayersWithOwned(ctx, opts)
 		if err != nil {
-			// sanitize error in logs; avoid leaking sensitive details
-			log.Printf("GetPlayer list failed: [internal error]")
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "list players failed",
+				slog.String("module", "players"),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询球员列表失败，请稍后重试"}
 		}
 
 		return api.PlayersWithOwnedRes{Players: players}, nil
@@ -71,10 +73,11 @@ func (a *API) PlayerHistory() http.HandlerFunc {
 		if playerIDStr == "" {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "missing player_id"}
 		}
-		playerID, err := strconv.Atoi(playerIDStr)
-		if err != nil {
+		playerID64, err := strconv.ParseUint(playerIDStr, 10, 32)
+		if err != nil || playerID64 == 0 {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid player_id"}
 		}
+		playerID := uint(playerID64)
 
 		var userID *uint
 		if uid, ok := GetUserIDFromContext(ctx); ok {
@@ -85,9 +88,14 @@ func (a *API) PlayerHistory() http.HandlerFunc {
 			appVersion = c.AppVersion
 		}
 		needBbr := ApiVersionGE(appVersion, "1.2.2")
-		playerInfo, err := a.playersService.GetPlayerInfo(ctx, uint(playerID), userID, needBbr)
+		playerInfo, err := a.playersService.GetPlayerInfo(ctx, playerID, userID, needBbr)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get player info failed",
+				slog.String("module", "players"),
+				slog.Uint64("player_id", uint64(playerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询球员详情失败，请稍后重试"}
 		}
 
 		mode := r.URL.Query().Get("mode")
@@ -108,11 +116,17 @@ func (a *API) PlayerHistory() http.HandlerFunc {
 		case "dailyk":
 			rows, err = a.playersService.GetPlayerHistoryDailyK(ctx, uint32(playerID))
 		default:
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid mode, must be one of: realtime, 5days, 10d, 30d, dailyk"}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid mode, must be one of: realtime, 5d, 10d, 30d, dailyk"}
 		}
 
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get player history failed",
+				slog.String("module", "players"),
+				slog.Uint64("player_id", uint64(playerID)),
+				slog.String("mode", mode),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询球员历史价格失败，请稍后重试"}
 		}
 
 		// 初始化默认值，确保不会返回 null
@@ -209,7 +223,11 @@ func (a *API) PlayerInvestmentStats() http.HandlerFunc {
 		}
 		statsMap, err := a.playersService.GetPlayerInvestmentStats(ctx, playerIDs)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get player investment stats failed",
+				slog.String("module", "players"),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询投资统计失败，请稍后重试"}
 		}
 		list := make([]dto.PlayerInvestmentStats, 0, len(statsMap))
 		for _, v := range statsMap {

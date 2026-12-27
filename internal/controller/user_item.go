@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -46,7 +46,13 @@ func (a *API) ItemIn() http.HandlerFunc {
 		}
 
 		if err := a.userItemService.ItemIn(ctx, userID, req.ItemID, req.Num, req.Cost, dt, notifyType); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "item in failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("item_id", uint64(req.ItemID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -82,7 +88,12 @@ func (a *API) ItemOut() http.HandlerFunc {
 		}
 
 		if err := a.userItemService.ItemOut(ctx, userID, req.OwnID, req.ItemID, req.Cost, dt); err != nil {
-			log.Printf("ItemOut failed: %v", err)
+			slog.WarnContext(ctx, "item out failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("own_id", uint64(req.OwnID)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未找到持有记录"}
 			}
@@ -92,7 +103,7 @@ func (a *API) ItemOut() http.HandlerFunc {
 			if strings.Contains(err.Error(), "not sellable") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "不可出售"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -109,7 +120,12 @@ func (a *API) UserItems() http.HandlerFunc {
 
 		rosters, err := a.userItemService.GetUserItems(ctx, userID)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get user items failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询持有道具失败，请稍后重试"}
 		}
 		return api.UserItemsRes{Rosters: rosters}, nil
 	})
@@ -137,11 +153,16 @@ func (a *API) ItemPriceNotify() http.HandlerFunc {
 
 		err := a.userItemService.SetItemNotify(ctx, userID, req.ItemID, req.NotifyType)
 		if err != nil {
-			log.Printf("ItemPriceNotify failed: [internal error]")
+			slog.WarnContext(ctx, "set item notify failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("item_id", uint64(req.ItemID)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "未找到可修改的持仓记录") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未找到可修改的持仓记录"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -168,14 +189,19 @@ func (a *API) FavItem() http.HandlerFunc {
 		}
 
 		if err := a.userItemService.FavItem(ctx, userID, req.ItemID); err != nil {
-			log.Printf("FavItem failed: [internal error]")
+			slog.WarnContext(ctx, "fav item failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("item_id", uint64(req.ItemID)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "already fav this item") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "已收藏该道具"}
 			}
 			if strings.Contains(err.Error(), "fav limit exceeded") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "收藏上限已达"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -202,11 +228,16 @@ func (a *API) UnFavItem() http.HandlerFunc {
 		}
 
 		if err := a.userItemService.UnFavItem(ctx, userID, req.ItemID); err != nil {
-			log.Printf("UnFavItem failed: [internal error]")
+			slog.WarnContext(ctx, "unfav item failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("item_id", uint64(req.ItemID)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未找到收藏记录"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -223,11 +254,15 @@ func (a *API) UserFavItems() http.HandlerFunc {
 
 		items, err := a.userItemService.GetUserFavItems(ctx, userID)
 		if err != nil {
-			log.Printf("UserFavItems failed: %v", err)
+			slog.ErrorContext(ctx, "get user fav items failed",
+				slog.String("module", "user_item"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未找到记录"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询收藏道具失败，请稍后重试"}
 		}
 		return struct {
 			Items []dto.Item `json:"items"`

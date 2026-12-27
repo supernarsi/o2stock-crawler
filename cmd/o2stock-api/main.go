@@ -1,43 +1,82 @@
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
 	"o2stock-crawler/internal/config"
 	"o2stock-crawler/internal/controller"
 	"o2stock-crawler/internal/db"
+	"o2stock-crawler/internal/logger"
 	"o2stock-crawler/internal/middleware"
-	"os"
-	"time"
-
-	"github.com/joho/godotenv"
+	"o2stock-crawler/internal/version"
 )
 
-func main() {
-	// 1. Load .env file first (runtime config)
-	// This will NOT overwrite existing system env vars
-	_ = godotenv.Load()
+const appName = "o2stock-api"
 
-	// 2. Load embedded config (compile-time fallback)
-	// This will only set vars that are still missing
-	config.LoadEmbedded()
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
+		fmt.Printf("%s %s\n", appName, version.String())
+		return
+	}
+	if err := run(); err != nil {
+		slog.Error("api service exited with error", slog.Any("err", err))
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	envRes, envErr := config.LoadEnv()
+	cleanup, sink, logErr := logger.Init(logger.LoadConfigFromEnv(appName, version.Version))
+	defer cleanup()
+
+	if logErr != nil {
+		slog.Warn("init journald logger failed, using stdout", slog.Any("err", logErr))
+	}
+	if envErr != nil {
+		return fmt.Errorf("load env: %w", envErr)
+	}
+	slog.Info("starting service",
+		slog.String("version", version.String()),
+		slog.String("env_path", envRes.Path),
+		slog.String("env_source", envRes.Source),
+		slog.String("log_sink", sink),
+	)
 
 	dbCfg, err := db.LoadConfigFromEnv()
 	if err != nil {
-		log.Fatalf("load db config: %v", err)
+		return fmt.Errorf("load db config: %w", err)
+	}
+
+	if !dbCfg.Debug {
+		if dbCfg.JWTSecret == "default_secret" {
+			slog.Warn("JWT_SECRET is using insecure default value in non-debug mode")
+		}
+		if dbCfg.EnableSignature && dbCfg.SignatureSecret == "default_sig_secret" {
+			slog.Warn("SIGNATURE_SECRET is using insecure default value in non-debug mode")
+		}
 	}
 
 	database, err := db.Open(dbCfg)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		return fmt.Errorf("open db: %w", err)
 	}
 	defer database.Close()
 
 	apiCtl := controller.NewAPI(database, dbCfg)
 	authCtl := controller.NewAuthController(database, dbCfg)
 
-	// 定义全局中间件（Client 最先执行，便于后续从 ctx 获取）
+	// 定义全局中间件（Recovery/RequestID/Client 最先执行，便于后续链路日志与 ctx 取值）
 	globalMiddlewares := []middleware.Middleware{
+		middleware.RecoveryMiddleware,
+		middleware.RequestIDMiddleware,
 		middleware.ClientMiddleware,
 		middleware.CORS,
 		middleware.Logging,
@@ -64,41 +103,23 @@ func main() {
 
 	// --- 需要鉴权的接口 --- //
 	authGroup := middleware.NewRouter(append(globalMiddlewares, authCtl.Middleware)...)
-	// 标记购买
 	authGroup.RegisterAPI("/player/in", apiCtl.PlayerIn(), http.MethodPost)
-	// 标记出售
 	authGroup.RegisterAPI("/player/out", apiCtl.PlayerOut(), http.MethodPost)
-	// 标记购买道具
 	authGroup.RegisterAPI("/item/in", apiCtl.ItemIn(), http.MethodPost)
-	// 标记出售道具
 	authGroup.RegisterAPI("/item/out", apiCtl.ItemOut(), http.MethodPost)
-	// 修改持仓记录
 	authGroup.RegisterAPI("/u-player/record", apiCtl.PlayerOwnEdit(), http.MethodPut)
-	// 删除持仓记录
 	authGroup.RegisterAPI("/u-player/record", apiCtl.PlayerOwnDel(), http.MethodDelete)
-	// 用户拥有球员列表
 	authGroup.RegisterAPI("/u-players", apiCtl.UserPlayers(), http.MethodGet)
-	// 用户拥有道具列表
 	authGroup.RegisterAPI("/u-items", apiCtl.UserItems(), http.MethodGet)
-	// 用户收藏球员列表
 	authGroup.RegisterAPI("/u-fav-players", apiCtl.UserFavList(), http.MethodGet)
-	// 用户收藏球员
 	authGroup.RegisterAPI("/player/fav", apiCtl.UserFavPlayer(), http.MethodPost)
-	// 用户取消收藏球员
 	authGroup.RegisterAPI("/player/fav", apiCtl.UserUnFavPlayer(), http.MethodDelete)
-	// 修改球员价格订阅（回本/盈利通知）
 	authGroup.RegisterAPI("/player-price/notify", apiCtl.PlayerPriceNotify(), http.MethodPost)
-	// 修改道具价格订阅（回本/盈利通知）
 	authGroup.RegisterAPI("/item-price/notify", apiCtl.ItemPriceNotify(), http.MethodPost)
-	// 收藏道具
 	authGroup.RegisterAPI("/item/fav", apiCtl.FavItem(), http.MethodPost)
-	// 取消收藏道具
 	authGroup.RegisterAPI("/item/fav", apiCtl.UnFavItem(), http.MethodDelete)
-	// 收藏道具列表
 	authGroup.RegisterAPI("/u-fav-items", apiCtl.UserFavItems(), http.MethodGet)
-	// 统一持仓列表
 	authGroup.RegisterAPI("/u-own-goods", apiCtl.UserUnifiedOwnGoods(), http.MethodGet)
-
 	authGroup.RegisterAPI("/ipi/rank", apiCtl.IPIRank(), http.MethodGet)
 	authGroup.RegisterAPI("/ipi/player", apiCtl.IPIPlayer(), http.MethodGet)
 	authGroup.RegisterAPI("/nba/lineups", apiCtl.NBALineups(), http.MethodGet)
@@ -107,8 +128,8 @@ func main() {
 	mux := http.NewServeMux()
 
 	// 监控与测试接口，不需要任何鉴权/签名等中间件，直接挂在 mux 上
-	mux.HandleFunc("/", apiCtl.Test())
-	mux.HandleFunc("/crawler/healthz", apiCtl.CrawlerHealthz())
+	mux.HandleFunc("/", middleware.RecoveryMiddleware(apiCtl.Test()))
+	mux.HandleFunc("/crawler/healthz", middleware.RecoveryMiddleware(apiCtl.CrawlerHealthz()))
 
 	router.Apply(mux)
 	authGroup.Apply(mux)
@@ -119,15 +140,38 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("o2stock-api listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server error: %v", err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("o2stock-api listening", slog.String("addr", addr))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+			return
+		}
+		errCh <- nil
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		slog.Info("shutdown signal received, draining connections")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("graceful shutdown: %w", err)
+		}
+		slog.Info("o2stock-api stopped cleanly")
+		return nil
 	}
 }

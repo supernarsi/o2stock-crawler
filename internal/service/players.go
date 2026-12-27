@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/consts"
@@ -136,7 +136,7 @@ func (s *PlayersService) ListPlayersWithOwned(ctx context.Context, opts PlayerLi
 		}
 		extras, err := playerRepo.GetExtraByPlayerIDs(ctx, pids)
 		if err != nil {
-			log.Printf("failed to get player extra info: %v", err)
+			slog.WarnContext(ctx, "failed to get player extra info", slog.String("module", "players"), slog.Any("err", err))
 		} else {
 			badgeMap = make(map[uint]*dto.Badges)
 			for _, e := range extras {
@@ -210,7 +210,7 @@ func (s *PlayersService) GetPlayersWithOwnedByIDs(ctx context.Context, playerIDs
 	var badgeMap map[uint]*dto.Badges
 	extras, err := playerRepo.GetExtraByPlayerIDs(ctx, playerIDs)
 	if err != nil {
-		log.Printf("failed to get player extra info: %v", err)
+		slog.WarnContext(ctx, "failed to get player extra info", slog.String("module", "players"), slog.Any("err", err))
 	} else {
 		badgeMap = make(map[uint]*dto.Badges)
 		for _, e := range extras {
@@ -653,7 +653,7 @@ func (s *PlayersService) GetPlayerExt(ctx context.Context, playerID uint) (*api.
 
 // CalculateAndSyncPower 计算并同步所有球员的战力值
 func (s *PlayersService) CalculateAndSyncPower(ctx context.Context) error {
-	log.Printf(">>> 开始执行球员战力值计算任务 <<<")
+	slog.InfoContext(ctx, "开始执行球员战力值计算任务", slog.String("module", "players"))
 	startTime := time.Now()
 
 	playerRepo := repositories.NewPlayerRepository(s.db.DB)
@@ -667,12 +667,12 @@ func (s *PlayersService) CalculateAndSyncPower(ctx context.Context) error {
 	totalPlayers := len(txPlayers)
 	successCount := 0
 	skippedCount := 0
-	log.Printf("找到符合条件的球员数量: %d", totalPlayers)
+	slog.InfoContext(ctx, "找到符合战力计算条件的球员", slog.String("module", "players"), slog.Int("total", totalPlayers))
 
 	for _, p := range txPlayers {
 		recentGames, err := statsRepo.GetRecentGameStats(ctx, p.TxPlayerID, 10)
 		if err != nil {
-			log.Printf("[PlayerID: %d] 获取比赛记录失败: %v", p.PlayerID, err)
+			slog.WarnContext(ctx, "获取球员比赛记录失败", slog.String("module", "players"), slog.Uint64("player_id", uint64(p.PlayerID)), slog.Any("err", err))
 			continue
 		}
 
@@ -706,16 +706,20 @@ func (s *PlayersService) CalculateAndSyncPower(ctx context.Context) error {
 		}
 
 		if err := playerRepo.UpdatePower(ctx, p.PlayerID, avg5, avg10); err != nil {
-			log.Printf("[PlayerID: %d] 更新战力值失败: %v", p.PlayerID, err)
+			slog.ErrorContext(ctx, "更新球员战力值失败", slog.String("module", "players"), slog.Uint64("player_id", uint64(p.PlayerID)), slog.Any("err", err))
 		} else {
 			successCount++
 		}
 	}
 
 	endTime := time.Now()
-	log.Printf(">>> 球员战力值计算任务结束 <<<")
-	log.Printf("耗时: %v, 处理球员总数: %d, 成功更新数量: %d, 跳过未变化数量: %d",
-		endTime.Sub(startTime), totalPlayers, successCount, skippedCount)
+	slog.InfoContext(ctx, "球员战力值计算任务完成",
+		slog.String("module", "players"),
+		slog.Duration("elapsed", endTime.Sub(startTime)),
+		slog.Int("total", totalPlayers),
+		slog.Int("updated", successCount),
+		slog.Int("skipped", skippedCount),
+	)
 
 	return nil
 }
@@ -725,7 +729,7 @@ func (s *PlayersService) SyncAllPlayersPriceChanges(ctx context.Context, playerI
 	if len(playerIDs) == 0 {
 		return nil
 	}
-	log.Printf(">>> 开始同步球员价格涨跌幅（本次抓取球员数: %d）<<<", len(playerIDs))
+	slog.InfoContext(ctx, "开始同步球员价格涨跌幅", slog.String("module", "players"), slog.Int("player_count", len(playerIDs)))
 	startTime := time.Now()
 
 	playerRepo := repositories.NewPlayerRepository(s.db.DB)
@@ -742,16 +746,16 @@ func (s *PlayersService) SyncAllPlayersPriceChanges(ctx context.Context, playerI
 
 	map1d, err := historyRepo.GetPriceHistoryMap(ctx, oneDayAgo)
 	if err != nil {
-		log.Printf("获取 1d 历史价格快照失败: %v", err)
+		slog.WarnContext(ctx, "获取 1d 历史价格快照失败", slog.String("module", "players"), slog.Any("err", err))
 	}
 	map7d, err := historyRepo.GetPriceHistoryMap(ctx, sevenDaysAgo)
 	if err != nil {
-		log.Printf("获取 7d 历史价格快照失败: %v", err)
+		slog.WarnContext(ctx, "获取 7d 历史价格快照失败", slog.String("module", "players"), slog.Any("err", err))
 	}
 
 	total := len(players)
 	successCount := 0
-	log.Printf("找到球员数量: %d", total)
+	slog.DebugContext(ctx, "待同步涨跌幅球员数", slog.String("module", "players"), slog.Int("total", total))
 
 	for _, p := range players {
 		pc1d := 0.0
@@ -769,14 +773,18 @@ func (s *PlayersService) SyncAllPlayersPriceChanges(ctx context.Context, playerI
 		pc7d = round(pc7d*100, 2)
 
 		if err := playerRepo.UpdatePriceChanges(ctx, p.PlayerID, pc1d, pc7d); err != nil {
-			log.Printf("[PlayerID: %d] 更新涨跌幅失败: %v", p.PlayerID, err)
+			slog.ErrorContext(ctx, "更新球员涨跌幅失败", slog.String("module", "players"), slog.Uint64("player_id", uint64(p.PlayerID)), slog.Any("err", err))
 		} else {
 			successCount++
 		}
 	}
 
-	log.Printf(">>> 同步球员价格涨跌幅完成，耗时: %v, 总数: %d, 成功: %d <<<",
-		time.Since(startTime), total, successCount)
+	slog.InfoContext(ctx, "同步球员价格涨跌幅完成",
+		slog.String("module", "players"),
+		slog.Duration("elapsed", time.Since(startTime)),
+		slog.Int("total", total),
+		slog.Int("success", successCount),
+	)
 	return nil
 }
 
@@ -942,7 +950,7 @@ type txPlayerDetailResp struct {
 
 // SyncPlayerExtraAndBadges 解析并同步球员徽章及扩展信息
 func (s *PlayersService) SyncPlayerExtraAndBadges(ctx context.Context, playerIDs []uint) error {
-	log.Printf(">>> 开始解析并同步球员徽章及扩展信息 <<<")
+	slog.InfoContext(ctx, "开始解析并同步球员徽章及扩展信息", slog.String("module", "players"))
 	startTime := time.Now()
 
 	var players []entity.Player
@@ -957,12 +965,12 @@ func (s *PlayersService) SyncPlayerExtraAndBadges(ctx context.Context, playerIDs
 
 	total := len(players)
 	successCount := 0
-	log.Printf("找到待处理球员数量: %d", total)
+	slog.InfoContext(ctx, "找到待处理扩展信息球员", slog.String("module", "players"), slog.Int("total", total))
 
 	for _, p := range players {
 		var resp txPlayerDetailResp
 		if err := jsoniter.Unmarshal([]byte(p.DetailJSON), &resp); err != nil {
-			log.Printf("[PlayerID: %d] 解析 detail_json 失败: %v", p.PlayerID, err)
+			slog.WarnContext(ctx, "解析球员 detail_json 失败", slog.String("module", "players"), slog.Uint64("player_id", uint64(p.PlayerID)), slog.Any("err", err))
 			continue
 		}
 
@@ -1105,13 +1113,18 @@ func (s *PlayersService) SyncPlayerExtraAndBadges(ctx context.Context, playerIDs
 		})
 
 		if err != nil {
-			log.Printf("[PlayerID: %d] 同步数据失败: %v", p.PlayerID, err)
+			slog.ErrorContext(ctx, "同步球员徽章及扩展信息失败", slog.String("module", "players"), slog.Uint64("player_id", uint64(p.PlayerID)), slog.Any("err", err))
 		} else {
 			successCount++
 		}
 	}
 
-	log.Printf(">>> 徽章及扩展信息同步完成，耗时: %v, 处理总数: %d, 成功: %d <<<", time.Since(startTime), total, successCount)
+	slog.InfoContext(ctx, "徽章及扩展信息同步完成",
+		slog.String("module", "players"),
+		slog.Duration("elapsed", time.Since(startTime)),
+		slog.Int("total", total),
+		slog.Int("success", successCount),
+	)
 	return nil
 }
 

@@ -82,13 +82,6 @@ func (r *PlayerRepository) List(ctx context.Context, filter PlayerFilter) ([]ent
 		}
 		query = query.Order(fmt.Sprintf("%s %s", filter.OrderBy, direction))
 	}
-	if filter.OrderBy != "" {
-		direction := "DESC"
-		if filter.OrderAsc {
-			direction = "ASC"
-		}
-		query = query.Order(fmt.Sprintf("%s %s", filter.OrderBy, direction))
-	}
 
 	// Pagination
 	if filter.Limit > 0 {
@@ -96,7 +89,7 @@ func (r *PlayerRepository) List(ctx context.Context, filter PlayerFilter) ([]ent
 		query = query.Offset(offset).Limit(filter.Limit)
 	}
 
-	err := query.Omit("json_detail").Find(&players).Error
+	err := query.Omit("detail_json").Find(&players).Error
 	return players, err
 }
 

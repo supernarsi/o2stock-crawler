@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -53,15 +53,15 @@ func (s *LineupRecommendService) RunBacktest(ctx context.Context, gameDate strin
 	if len(actualMap) == 0 {
 		return fmt.Errorf("无可用真实战力数据: %s（player_game_stats 未命中）", gameDate)
 	}
-	log.Printf(
-		"回测真实战力覆盖(%s): 候选=%d, NBA->TX映射=%d(手工兜底=%d, 冲突=%d), stats命中=%d, 最终覆盖=%d",
-		gameDate,
-		summary.CandidateCount,
-		summary.MappedTxCount,
-		summary.ManualMapAppliedCount,
-		summary.MappingConflictCount,
-		summary.StatsHitCount,
-		summary.FinalCoverageCount,
+	slog.InfoContext(ctx, "回测真实战力覆盖",
+		slog.String("module", "lineup_backtest"),
+		slog.String("game_date", gameDate),
+		slog.Int("candidates", summary.CandidateCount),
+		slog.Int("mapped_tx", summary.MappedTxCount),
+		slog.Int("manual_map", summary.ManualMapAppliedCount),
+		slog.Int("conflicts", summary.MappingConflictCount),
+		slog.Int("stats_hit", summary.StatsHitCount),
+		slog.Int("final_coverage", summary.FinalCoverageCount),
 	)
 
 	// A. 推荐结果的实际得分（写回 lineup_recommendation.total_actual_power）
@@ -87,9 +87,9 @@ func (s *LineupRecommendService) RunBacktest(ctx context.Context, gameDate strin
 	injuryMap := map[uint]crawler.InjuryReport{}
 	if snapshotMap, ok := s.loadInjurySnapshotMap(ctx, gameDate); ok {
 		injuryMap = snapshotMap
-		log.Printf("回测伤病快照: 命中 %d 名球员", len(injuryMap))
+		slog.InfoContext(ctx, "回测伤病快照命中", slog.String("module", "lineup_backtest"), slog.Int("count", len(injuryMap)))
 	} else {
-		log.Printf("回测伤病快照缺失: %s，将跳过均值基准的伤病过滤", gameDate)
+		slog.WarnContext(ctx, "回测伤病快照缺失，将跳过均值基准的伤病过滤", slog.String("module", "lineup_backtest"), slog.String("game_date", gameDate))
 	}
 
 	benchmarkRowsByType := make(map[uint8][]entity.LineupBacktestResult, 2)
@@ -103,21 +103,21 @@ func (s *LineupRecommendService) RunBacktest(ctx context.Context, gameDate strin
 		if err != nil {
 			return err
 		}
-		log.Printf(
-			"回测均值基准候选(%s): lookback=%d, 候选=%d, NBA映射=%d(手工兜底=%d), 历史命中=%d, 历史不足=%d, 伤病排除=%d",
-			gameDate,
-			benchmarkSummary.LookbackGames,
-			benchmarkSummary.CandidateCount,
-			benchmarkSummary.MappedNBACount,
-			benchmarkSummary.ManualMapApplied,
-			benchmarkSummary.HistoryHitCount,
-			benchmarkSummary.InsufficientHistory,
-			benchmarkSummary.InjuryFilteredCount,
+		slog.InfoContext(ctx, "回测均值基准候选",
+			slog.String("module", "lineup_backtest"),
+			slog.String("game_date", gameDate),
+			slog.Int("lookback", benchmarkSummary.LookbackGames),
+			slog.Int("candidates", benchmarkSummary.CandidateCount),
+			slog.Int("mapped_nba", benchmarkSummary.MappedNBACount),
+			slog.Int("manual_map", benchmarkSummary.ManualMapApplied),
+			slog.Int("history_hit", benchmarkSummary.HistoryHitCount),
+			slog.Int("insufficient_history", benchmarkSummary.InsufficientHistory),
+			slog.Int("injury_filtered", benchmarkSummary.InjuryFilteredCount),
 		)
 
 		lineups := s.solveOptimalLineupAllowZero(benchmarkCandidates, defaultSalaryCap, defaultPickCount, topN)
 		if len(lineups) == 0 {
-			log.Printf("回测均值基准未找到可行阵容: %s lookback=%d", gameDate, lookback)
+			slog.WarnContext(ctx, "回测均值基准未找到可行阵容", slog.String("module", "lineup_backtest"), slog.String("game_date", gameDate), slog.Int("lookback", lookback))
 			continue
 		}
 
@@ -148,13 +148,13 @@ func (s *LineupRecommendService) RunBacktest(ctx context.Context, gameDate strin
 	if len(actualCandidates) == 0 {
 		return fmt.Errorf("无可用真实最优候选: %s", gameDate)
 	}
-	log.Printf(
-		"回测真实最优候选(%s): stats球员=%d, 映射NBA=%d, tx-only=%d, tx默认工资=%d",
-		gameDate,
-		actualCandidateSummary.StatsCandidateCount,
-		actualCandidateSummary.MappedNBACount,
-		actualCandidateSummary.TxOnlyCount,
-		actualCandidateSummary.TxOnlyDefaultSalaryCount,
+	slog.InfoContext(ctx, "回测真实最优候选",
+		slog.String("module", "lineup_backtest"),
+		slog.String("game_date", gameDate),
+		slog.Int("stats_players", actualCandidateSummary.StatsCandidateCount),
+		slog.Int("mapped_nba", actualCandidateSummary.MappedNBACount),
+		slog.Int("tx_only", actualCandidateSummary.TxOnlyCount),
+		slog.Int("tx_default_salary", actualCandidateSummary.TxOnlyDefaultSalaryCount),
 	)
 
 	bestActualLineups := s.solveOptimalLineupAllowZero(actualCandidates, defaultSalaryCap, defaultPickCount, topN)
@@ -190,7 +190,7 @@ func (s *LineupRecommendService) RunBacktest(ctx context.Context, gameDate strin
 	}
 
 	s.printBacktestSummary(gameDate, recRows, benchmarkRowsByType, optRows, playerMap)
-	log.Printf(">>> 回测完成，结果已保存到 lineup_backtest_result 表 <<<")
+	slog.InfoContext(ctx, "回测完成，结果已保存到 lineup_backtest_result 表", slog.String("module", "lineup_backtest"), slog.String("game_date", gameDate))
 	return nil
 }
 

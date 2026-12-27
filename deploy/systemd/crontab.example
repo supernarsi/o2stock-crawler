@@ -1,0 +1,25 @@
+# O2Stock 定时任务配置示例（crontab -e）
+#
+# 说明：
+# 1. 所有二进制均已统一指向 /app/o2stock/current/<app>（同时保留 /app/o2stock/<app> 兼容软链）
+# 2. 程序启动时自动识别 /app/o2stock/release/* 并加载 /app/o2stock/.env，无需手动 cd 或传 ENV_FILE
+# 3. 日志默认直写 systemd journald，无需重定向到零散日志文件，可直接通过 journalctl -t <app> 查看
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# OL2 球员与道具价格抓取（每小时第 5 分钟执行；02:00-08:00 程序内置静默跳过）
+5 * * * * /app/o2stock/current/o2stock-crawler-ol2 run-once
+
+# 腾讯 NBA 每日赛果与球员赛季数据同步（每日 14:30 执行）
+30 14 * * * /app/o2stock/current/o2stock-crawler-tx tx-nba
+
+# IPI 球员投资潜力指数批量计算（每日 15:30 执行）
+30 15 * * * /app/o2stock/current/o2stock-player-ipi
+
+# NBA 今日推荐阵容生成（每日 16:00 生成次日推荐）与订阅推送（每日 08:30）
+0 16 * * * /app/o2stock/current/nba-lineup recommend
+30 8 * * * /app/o2stock/current/nba-lineup notify
+
+# 自动拉取代码并按变更发版（可选：替代原 /data/shell/o2stock_api_auto_build.sh）
+# */10 * * * * /data/www/o2stock-crawler/deploy/deploy.sh >> /var/log/o2stock-deploy.log 2>&1

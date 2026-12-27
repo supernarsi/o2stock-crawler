@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -171,7 +171,11 @@ type TxPlayerStatsResponse struct {
 func (c *TxNBAClient) GetMatchList(ctx context.Context, date string, flag int) (*TxMatchListResponse, error) {
 	url := fmt.Sprintf(c.config.MatchListURL, flag, date)
 
-	log.Printf("获取比赛列表: %s", url)
+	slog.DebugContext(ctx, "fetching Tencent NBA match list",
+		slog.String("module", "tx_nba"),
+		slog.String("date", date),
+		slog.Int("flag", flag),
+	)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

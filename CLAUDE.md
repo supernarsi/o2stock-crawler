@@ -1,149 +1,90 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with this repository.
 
 ## 项目概述
 
-O2Stock-Crawler 是一个使用 Golang 实现的 NBA2K Online2 球员/道具价格抓取与入库工具，包含数据采集爬虫和 HTTP API 服务。
+O2Stock-Crawler 是使用 Go 1.25.0 实现的 NBA2K Online2 球员/道具价格抓取、IPI 投资潜力评分、NBA 今日推荐阵容计算与 HTTP API 服务。
 
-## 开发命令
+## 常用命令
 
-### 构建与运行
+### 构建与发版
 
 ```bash
-# 安装依赖
 go mod tidy
 
-# 运行爬虫 (一次性抓取)
-go run ./cmd/o2stock-crawler-ol2
+# 本地构建全部 6 个组件到 ./dist（不内嵌 .env）
+./deploy/build.sh
+./deploy/build.sh --only o2stock-api
 
-# 运行爬虫 (循环模式，间隔 1 小时)
-go run ./cmd/o2stock-crawler-ol2 loop 1h
+# 服务器一键版本化发版（/app/o2stock/release/ + /app/o2stock/.env）
+sudo ./deploy/deploy.sh -f
 
-# 运行 API 服务 (默认 :8080)
-go run ./cmd/o2stock-api
-
-# 构建 (带 .env 嵌入)
-./build.sh
-./build.sh api o2stock-api    # 构建 API 服务
+# 查看历史版本与回滚
+./deploy/rollback.sh --list
+sudo ./deploy/rollback.sh
 ```
 
-### 测试
+### 运行各程序
 
 ```bash
-# 运行所有测试
-go test ./...
+go run ./cmd/o2stock-api                  # HTTP API 服务
+go run ./cmd/o2stock-crawler-ol2 run-once # OL2 球员与道具价格抓取
+go run ./cmd/o2stock-crawler-tx tx-nba    # 腾讯 NBA 数据抓取
+go run ./cmd/o2stock-player-ipi           # IPI 评分批量计算
+go run ./cmd/o2stock-player-extra sync    # 球员扩展信息与徽章同步
+go run ./cmd/nba-lineup recommend         # NBA 推荐阵容计算
+```
 
-# 运行特定包测试
-go test ./internal/db/...
-go test ./internal/service/...
+### 测试与静态检查
 
-# 短模式 (跳过数据库相关测试)
+```bash
+gofmt -w .
+go vet ./...
 go test -short ./...
-```
-
-### 运行特定爬虫
-
-```bash
-go run ./cmd/o2stock-player-ipi      # IPI 球员评分
-go run ./cmd/o2stock-player-extra    # 球员额外数据
-go run ./cmd/nba-lineup              # NBA 阵容分析
-go run ./cmd/o2stock-crawler-tx      # 腾讯 NBA 数据
+GOOS=linux GOARCH=amd64 go build ./...
 ```
 
 ## 架构概览
 
-### 分层架构 (Clean Architecture)
-
-```
-cmd/                          # 程序入口，仅做装配/启动
-├── o2stock-api/              # HTTP API 服务
-├── o2stock-crawler-ol2/      # OL2 球员/道具爬虫
-└── ...
-
-internal/                     # 核心业务实现
-├── controller/               # HTTP 层 (路由、参数校验、响应)
-├── service/                  # 业务逻辑层 (编排、领域逻辑)
-├── db/repositories/          # 数据访问层 (GORM 操作)
-├── middleware/               # 中间件 (鉴权、签名、日志、CORS)
-├── crawler/                  # 外部 API 客户端
-├── entity/                   # 领域实体 (GORM 模型)
-├── dto/                      # 数据传输对象
-└── consts/                   # 常量定义
-
-api/                          # API 通用定义/响应结构
-docs/                         # 需求/设计/ADR 文档
+```text
+cmd/                          # 6 个程序入口（仅做配置/日志装配、信号监听与启动）
+internal/
+  config/                     # 统一运行时 .env 加载、IPI & 微信配置
+  logger/                     # 基于 log/slog 的统一日志（Linux 原生直写 journald socket）
+  version/                    # 构建版本信息（-ldflags 注入）
+  controller/                 # HTTP 层（路由、参数校验、鉴权、响应）
+  service/                    # 业务逻辑层
+  db/                         # DB 连接池、GORM slog 适配器与 repositories/
+  middleware/                 # Recovery -> RequestID -> Client -> CORS -> Logging -> Signature
+  crawler/                    # OL2 / 腾讯 NBA / NBA 赛程 / ESPN 伤病客户端
+  wechat/                     # 微信登录与订阅消息客户端
+  entity/ dto/ consts/ model/ utils/
+api/                          # API 契约定义
+deploy/                       # 构建、发版、回滚脚本、systemd unit 与运维手册
 ```
 
-### 分层职责
+## 配置与环境变量
 
-- **controller**: HTTP 请求处理、参数校验、调用 service、返回响应，不直接写 SQL
-- **service**: 业务编排与领域逻辑，依赖 repository 与外部客户端
-- **db/repositories**: 数据访问层，封装 GORM 操作，提供清晰方法接口
-- **middleware**: 请求链路中间件，按顺序执行 (Client → CORS → Logging → Signature)
+程序统一调用 `config.LoadEnv()` 加载运行时配置（不再内嵌 `.env`），优先级：
+`系统环境变量 > ENV_FILE > 部署目录 .env (/app/o2stock/.env) > ./.env`。
 
-### 配置系统
+核心环境变量（完整清单见 `.env.example`）：
+- **运行与日志**：`DEBUG`, `API_ADDR`, `LOG_LEVEL`, `LOG_SINK`, `LOG_FORMAT`, `LOG_ADD_SOURCE`, `ENV_FILE`
+- **数据库**：`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME`
+- **鉴权与签名**：`JWT_SECRET`, `ENABLE_SIGNATURE`, `SIGNATURE_SECRET`, `SIGNATURE_DEBUG_KEY`
+- **微信**：`WX_APP_ID`, `WX_APP_SECRET`, `WX_SUBSCRIBE_TEMPLATE_ID`, `WX_LINEUP_SUBSCRIBE_TEMPLATE_ID`
+- **OL2 & 腾讯 NBA**：`OL2_OPENID`, `OL2_ACCESS_TOKEN`, `OL2_BASE_URL`, `OL2_ITEM_LIST_URL`, `TX_NBA_*`, `NBA_SEASON`
 
-程序优先读取运行时 `.env` 文件，不存在时使用编译时注入的配置：
+## 日志与运维
 
-```bash
-# 编译时嵌入 .env
-go build -ldflags "-X 'o2stock-crawler/internal/config.EmbeddedEnv=<content>'"
-```
-
-### 数据库表
-
-- `players`: 球员价格表
-- `p_p_history`: 球员历史价格
-- `items`: 道具表
-- `p_i_history`: 道具历史价格
-- `u_p_own`: 用户拥有球员数据
-- `u_i_own`: 用户拥有道具数据
-- `task_status`: 任务状态记录
-
-## Cursor Rules 摘要
-
-项目包含以下开发约定 (位于 `.cursor/rules/`):
-
-- **00-core.mdc**: 项目结构与代码组织
-- **05-docs-and-language.mdc**: 简体中文回复，文档统一放在 `docs/`
-- **10-go-style.mdc**: Go 代码规范 (gofmt、错误处理、context 传递)
-- **20-api-http.mdc**: HTTP API、路由、中间件约定
-- **30-db-gorm.mdc**: Gorm repository 模式、事务与错误处理
-- **90-project-structure.mdc**: 目录结构说明
-
-## 环境变量
-
-### OL2 接口配置
-- `OL2_OPENID`, `OL2_ACCESS_TOKEN`, `OL2_SIGN`, `OL2_LOGIN_CHANNEL`, `OL2_NONSE_STR`
-- `OL2_BASE_URL`: 接口 URL，详见 .env 配置文件
-
-### 数据库配置
-- `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_NAME`
-
-### API 配置
-- `API_ADDR`: API 监听地址，默认 `:8080`
-- `JWT_SECRET`: JWT 密钥
-- `WECHAT_APP_ID`, `WECHAT_APP_SECRET`: 微信公众号配置
-
-## 部署
-
-### Systemd 服务
-
-```bash
-# 复制 service 文件
-sudo cp o2stock-api.service /etc/systemd/system/
-sudo systemctl daemon-reload
-
-# 管理命令
-sudo systemctl start|stop|restart|status o2stock-api
-sudo systemctl enable o2stock-api
-journalctl -u o2stock-api -f
-```
+- 全仓统一使用 `log/slog`（禁止新增裸 `log.Print*` / `log.Fatal*`）
+- Linux 生产环境通过 `journalctl -u o2stock-api -f` 与 `journalctl -t <app>` 查看所有服务与定时任务日志
+- 详细部署、迁移、回滚手册见 `deploy/README.md`
 
 ## 重要约定
 
-- **文档位置**: 所有需求/设计/ADR 文档必须放在 `docs/` 目录
-- **测试规范**: 数据库写入/修改/删除操作必须使用 mock
-- **Go 版本**: `go 1.24.0`
-- **回复语言**: 默认使用简体中文
+- **Go 版本**：`go 1.25.0`（不引入非必要第三方依赖）
+- **测试规范**：数据库写入/修改/删除操作必须使用 mock
+- **安全约束**：禁止提交 `.env` 或打印密钥/明文 OpenID/签名串到日志
+- **回复语言**：默认使用简体中文

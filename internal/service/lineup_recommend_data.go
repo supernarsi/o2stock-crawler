@@ -9,7 +9,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -71,7 +71,7 @@ func (s *LineupRecommendService) loadInjurySnapshotMap(
 	repo := repositories.NewNBAGameInjurySnapshotRepository(s.db.DB)
 	rows, err := repo.GetByGameDate(ctx, normalizeInjurySnapshotGameDate(gameDate))
 	if err != nil {
-		log.Printf("读取伤病快照失败: game_date=%s err=%v", gameDate, err)
+		slog.WarnContext(ctx, "读取伤病快照失败", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate), slog.Any("err", err))
 		return map[uint]crawler.InjuryReport{}, false
 	}
 	if len(rows) == 0 {
@@ -259,7 +259,7 @@ func (s *LineupRecommendService) loadDBPlayerMap(ctx context.Context, gamePlayer
 	// 从 players 表批量查询
 	var dbPlayers []entity.Player
 	if err := s.db.WithContext(ctx).Where("nba_player_id IN ?", nbaIDs).Find(&dbPlayers).Error; err != nil {
-		log.Printf("查询 DB 球员失败: %v", err)
+		slog.ErrorContext(ctx, "查询 DB 球员失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 		return result
 	}
 
@@ -281,7 +281,7 @@ func (s *LineupRecommendService) loadSalaryTxPlayerIDMap(ctx context.Context, ga
 	salaryRepo := repositories.NewNBAPlayerSalaryRepository(s.db.DB)
 	rows, err := salaryRepo.BatchGetByNBAPlayerIDs(ctx, nbaIDs)
 	if err != nil {
-		log.Printf("查询薪资库映射失败: %v", err)
+		slog.ErrorContext(ctx, "查询薪资库映射失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 		return result
 	}
 
@@ -351,7 +351,7 @@ func (s *LineupRecommendService) loadGameStatsMap(
 		statsMap, err = repo.BatchGetRecentGameStats(ctx, txPlayerIDs, 10)
 	}
 	if err != nil {
-		log.Printf("批量获取历史比赛数据失败: %v", err)
+		slog.ErrorContext(ctx, "批量获取历史比赛数据失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 		return result
 	}
 
@@ -396,7 +396,7 @@ func (s *LineupRecommendService) loadSeasonStatsMap(
 	season := inferSeasonByGameDate(gameDate)
 	seasonStatsMap, err := repo.GetSeasonStatsByTxPlayerIDs(ctx, txPlayerIDs, season, 1)
 	if err != nil {
-		log.Printf("批量获取赛季数据失败: %v", err)
+		slog.ErrorContext(ctx, "批量获取赛季数据失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 		return result
 	}
 	return seasonStatsMap
@@ -423,7 +423,7 @@ func (s *LineupRecommendService) loadTeamMatchupMetrics(
 		rows, err = repo.GetRecentTeamGameAggregates(ctx, matchupLookbackDays)
 	}
 	if err != nil {
-		log.Printf("加载对手 DefRating/Pace 数据失败: %v", err)
+		slog.WarnContext(ctx, "加载对手 DefRating/Pace 数据失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 		return map[string]teamMatchupMetric{}
 	}
 	return buildTeamMatchupMetricsFromAggregates(rows)

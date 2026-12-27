@@ -89,15 +89,34 @@ func TestSignatureMiddleware(t *testing.T) {
 		}
 	})
 
-	t.Run("Debug Bypass", func(t *testing.T) {
+	t.Run("Debug Bypass Enabled When Debug True", func(t *testing.T) {
+		debugCfg := *cfg
+		debugCfg.Debug = true
+		debugHandler := SignatureMiddleware(&debugCfg)(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("OK"))
+		})
+
+		req := httptest.NewRequest("GET", "/test", nil)
+		req.Header.Set("x-debug", debugCfg.SignatureDebugKey)
+
+		w := httptest.NewRecorder()
+		debugHandler(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Errorf("Expected 200 OK when Debug=true, got %d", w.Code)
+		}
+	})
+
+	t.Run("Debug Bypass Rejected When Debug False", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/test", nil)
 		req.Header.Set("x-debug", cfg.SignatureDebugKey)
 
 		w := httptest.NewRecorder()
 		handler(w, req)
 
-		if w.Code != http.StatusOK {
-			t.Errorf("Expected 200 OK, got %d", w.Code)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized when Debug=false, got %d", w.Code)
 		}
 	})
 

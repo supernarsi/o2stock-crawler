@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"o2stock-crawler/internal/consts"
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db"
@@ -106,7 +106,12 @@ func (s *SnapshotService) upsertPlayer(ctx context.Context, tx *gorm.DB, item *c
 		if item.OverAll > 0 {
 			updates["over_all"] = uint(item.OverAll)
 		} else if existing.OverAll > 0 {
-			log.Printf("[SaveSnapshot] 更新跳过 over_all player_id=%d showName=%s 接口返回 0，保留原值 %d", item.PlayerID, item.ShowName, existing.OverAll)
+			slog.WarnContext(ctx, "skip updating over_all=0, preserving existing value",
+				slog.String("module", "snapshot"),
+				slog.Uint64("player_id", uint64(item.PlayerID)),
+				slog.String("show_name", item.ShowName),
+				slog.Uint64("existing_over_all", uint64(existing.OverAll)),
+			)
 		}
 		return tx.WithContext(ctx).Model(existing).Updates(updates).Error
 	}
@@ -114,7 +119,11 @@ func (s *SnapshotService) upsertPlayer(ctx context.Context, tx *gorm.DB, item *c
 	// 执行插入
 	overAll := uint(item.OverAll)
 	if item.OverAll <= 0 {
-		log.Printf("[SaveSnapshot] 新球员 player_id=%d showName=%s 接口返回 overAll=0，插入时保持 0", item.PlayerID, item.ShowName)
+		slog.WarnContext(ctx, "new player has overAll=0",
+			slog.String("module", "snapshot"),
+			slog.Uint64("player_id", uint64(item.PlayerID)),
+			slog.String("show_name", item.ShowName),
+		)
 	}
 	player := entity.Player{
 		PlayerID:           item.PlayerID,
@@ -178,7 +187,13 @@ func (s *SnapshotService) insertHistory(ctx context.Context, tx *gorm.DB, item *
 	}).Create(&history).Error
 }
 
-// gradeFactor 将 grade 转换为基础卡张数
+// gradeFactor 将 grade 转换为基础卡张数；防御 grade==0 下溢除零与异常大值位移溢出。
 func (s *SnapshotService) gradeFactor(grade uint8) int {
+	if grade <= 1 {
+		return 1
+	}
+	if grade > 20 {
+		grade = 20
+	}
 	return 1 << (grade - 1)
 }

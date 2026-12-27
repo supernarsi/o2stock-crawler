@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -134,7 +134,11 @@ func (c *Client) FetchRoster(ctx context.Context, teamId int, page int) (*APIRes
 	q.Set("sign", c.generateSign(nonceStr, ts))
 	req.URL.RawQuery = q.Encode()
 
-	log.Printf("请求球员数据接口 teamId=%d page=%d", teamId, page)
+	slog.DebugContext(ctx, "requesting player roster",
+		slog.String("module", "crawler"),
+		slog.Int("team_id", teamId),
+		slog.Int("page", page),
+	)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -154,7 +158,12 @@ func (c *Client) FetchRoster(ctx context.Context, teamId int, page int) (*APIRes
 	if out.Code != 0 {
 		return nil, fmt.Errorf("请求球员数据接口失败，错误码: %d 错误信息: %s", out.Code, out.Msg)
 	}
-	log.Printf("抓取球员数据成功，球员数量: %+v", len(out.Data.RosterList))
+	slog.DebugContext(ctx, "fetched player roster",
+		slog.String("module", "crawler"),
+		slog.Int("team_id", teamId),
+		slog.Int("page", page),
+		slog.Int("count", len(out.Data.RosterList)),
+	)
 
 	return &out, nil
 }
@@ -185,7 +194,11 @@ func (c *Client) parseRosterItem(item RosterItem) RosterItemModel {
 		overAll = item.OverAllSnake
 	}
 	if overAll == 0 {
-		log.Printf("[Crawler] 解析到 overAll=0 player_id=%s showName=%s，可能为接口字段缺失或格式异常", item.PlayerID, item.ShowName)
+		slog.Warn("parsed overAll=0 from roster API",
+			slog.String("module", "crawler"),
+			slog.String("player_id", item.PlayerID),
+			slog.String("show_name", item.ShowName),
+		)
 	}
 	return RosterItemModel{
 		PlayerID:    uint(playerID),
@@ -264,7 +277,7 @@ func (c *Client) FetchItemList(ctx context.Context) (*ItemListResponse, error) {
 	q.Set("sign", c.generateSign(nonceStr, ts))
 	req.URL.RawQuery = q.Encode()
 
-	log.Printf("请求道具列表接口")
+	slog.DebugContext(ctx, "requesting item list", slog.String("module", "crawler"))
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -282,7 +295,10 @@ func (c *Client) FetchItemList(ctx context.Context) (*ItemListResponse, error) {
 	if out.Code != 0 {
 		return nil, fmt.Errorf("请求道具列表接口失败，错误码: %d 错误信息: %s", out.Code, out.Msg)
 	}
-	log.Printf("抓取道具列表成功，数量: %d", len(out.Data.ItemList))
+	slog.DebugContext(ctx, "fetched item list",
+		slog.String("module", "crawler"),
+		slog.Int("count", len(out.Data.ItemList)),
+	)
 	return &out, nil
 }
 

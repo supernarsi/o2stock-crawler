@@ -1,7 +1,7 @@
 package service
 
 import (
-	"log"
+	"log/slog"
 	"math"
 	"sort"
 )
@@ -78,7 +78,13 @@ func (s *LineupRecommendService) solveOptimalLineupInternal(
 		stateLimit = max(topN*18, 54) // 从 topN*12 提升到 topN*18
 	}
 
-	log.Printf("DP 求解: 候选球员 %d 人, 工资帽 %d, 选 %d 人, 输出 Top %d", len(valid), salaryCap, pickCount, topN)
+	slog.Info("DP 求解开始",
+		slog.String("module", "lineup_solver"),
+		slog.Int("candidates", len(valid)),
+		slog.Int("salary_cap", salaryCap),
+		slog.Int("pick_count", pickCount),
+		slog.Int("top_n", topN),
+	)
 
 	// dp[j][k] = 选 j 人，工资恰好为 k 时的 TopN 阵容
 	dp := make([][][]lineupState, pickCount+1)

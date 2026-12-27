@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"o2stock-crawler/internal/dto"
 	"o2stock-crawler/internal/middleware"
@@ -29,7 +29,11 @@ func (a *API) Feedback() http.HandlerFunc {
 		}
 
 		if err := a.feedbackService.SubmitFeedback(r.Context(), uid, req.Code, req.Content, appVersion, client.IP, uint8(client.OS)); err != nil {
-			log.Printf("Submit feedback failed: %v", err)
+			slog.ErrorContext(r.Context(), "submit feedback failed",
+				slog.String("module", "feedback"),
+				slog.Uint64("user_id", uint64(uid)),
+				slog.Any("err", err),
+			)
 			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "提交反馈失败，请稍后重试"}
 		}
 

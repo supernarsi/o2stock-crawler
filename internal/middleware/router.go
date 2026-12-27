@@ -41,8 +41,10 @@ func (r *Router) Register(path string, handler http.HandlerFunc, middlewares ...
 // RegisterAPI 注册 API 路由（自动应用全局中间件）
 // method 参数指定允许的 HTTP 方法，空字符串表示允许所有方法
 func (r *Router) RegisterAPI(path string, handler http.HandlerFunc, method string, middlewares ...Middleware) {
-	// 合并全局中间件和路由特定中间件
-	allMiddlewares := append(r.globalMiddlewares, middlewares...)
+	// 复制新切片，避免与 globalMiddlewares 共享底层数组导致中间件互相污染
+	allMiddlewares := make([]Middleware, 0, len(r.globalMiddlewares)+len(middlewares))
+	allMiddlewares = append(allMiddlewares, r.globalMiddlewares...)
+	allMiddlewares = append(allMiddlewares, middlewares...)
 	r.routes = append(r.routes, Route{
 		Path:        path,
 		Method:      method,
@@ -119,6 +121,13 @@ func (r *Router) Apply(mux *http.ServeMux) {
 				if br.Method != "" {
 					allowedMethods = append(allowedMethods, br.Method)
 				}
+			}
+
+			// 放行 CORS 预检请求，避免被方法分发提前拦截为 405
+			if r.Method == http.MethodOptions {
+				setCORSHeaders(w)
+				w.WriteHeader(http.StatusNoContent)
+				return
 			}
 
 			// 如果没有匹配的方法，但有其他方法的路由存在

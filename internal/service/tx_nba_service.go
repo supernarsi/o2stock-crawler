@@ -3,12 +3,13 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/rand/v2"
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/entity"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -112,7 +113,7 @@ func NewTxNBAService(database *db.DB) *TxNBAService {
 
 // CrawlDailyStats 抓取指定日期的所有 NBA 比赛统计（腾讯 API 会返回前后几天的列表）
 func (s *TxNBAService) CrawlDailyStats(ctx context.Context, targetDate string, flag int) ([]uint, error) {
-	log.Printf(">>> 开始从腾讯体育抓取比赛列表 (日期: %s, flag: %d) <<<", targetDate, flag)
+	slog.InfoContext(ctx, "开始从腾讯体育抓取比赛列表", slog.String("module", "tx_nba"), slog.String("date", targetDate), slog.Int("flag", flag))
 
 	resp, err := s.client.GetMatchList(ctx, targetDate, flag)
 	if err != nil {
@@ -127,20 +128,25 @@ func (s *TxNBAService) CrawlDailyStats(ctx context.Context, targetDate string, f
 			// flag == 2 时，只处理目标日期的数据
 			continue
 		}
-		log.Printf("正在处理日期: %s, 比赛场数: %d", matchDate, len(dayMatches.List))
+		slog.InfoContext(ctx, "处理比赛日期", slog.String("module", "tx_nba"), slog.String("match_date", matchDate), slog.Int("match_count", len(dayMatches.List)))
 		for _, m := range dayMatches.List {
 			if m.MatchInfo.MatchType != MatchTypeNBA {
 				continue // 仅处理 NBA 正赛
 			}
 
-			log.Printf(" ==> 处理比赛: %s (%s vs %s)", m.MatchInfo.Mid, m.MatchInfo.LeftName, m.MatchInfo.RightName)
+			slog.InfoContext(ctx, "处理 NBA 比赛",
+				slog.String("module", "tx_nba"),
+				slog.String("mid", m.MatchInfo.Mid),
+				slog.String("left_team", m.MatchInfo.LeftName),
+				slog.String("right_team", m.MatchInfo.RightName),
+			)
 
 			// 避免抓取过快
 			time.Sleep(time.Duration(rand.IntN(2)+1) * time.Second)
 
 			pids, err := s.crawlMatchStat(ctx, m.MatchInfo.Mid, matchDate)
 			if err != nil {
-				log.Printf("抓取比赛 %s 详情失败: %v", m.MatchInfo.Mid, err)
+				slog.ErrorContext(ctx, "抓取比赛详情失败", slog.String("module", "tx_nba"), slog.String("mid", m.MatchInfo.Mid), slog.Any("err", err))
 				continue
 			}
 			for _, pid := range pids {
@@ -155,20 +161,20 @@ func (s *TxNBAService) CrawlDailyStats(ctx context.Context, targetDate string, f
 		resultPIDs = append(resultPIDs, pid)
 	}
 
-	log.Printf(">>> 比赛数据抓取完成，共处理比赛: %d, 更新球员数: %d <<<", totalMatches, len(resultPIDs))
+	slog.InfoContext(ctx, "比赛数据抓取完成", slog.String("module", "tx_nba"), slog.Int("matches", totalMatches), slog.Int("players", len(resultPIDs)))
 	return resultPIDs, nil
 }
 
 // SyncPlayerSeasonStats 同步球员赛季场均数据
 func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []uint) error {
-	log.Printf(">>> 开始更新涉及球员的赛季场均数据 (球员 ids: %v) <<<", txPlayerIDs)
+	slog.InfoContext(ctx, "开始更新球员赛季场均数据", slog.String("module", "tx_nba"), slog.Int("player_count", len(txPlayerIDs)))
 
 	for _, pid := range txPlayerIDs {
 		playerName := ""
 		// 获取球员姓名 (从数据库查一下)
 		var player entity.Player
 		if err := s.db.WithContext(ctx).Where("tx_player_id = ?", pid).First(&player).Error; err != nil {
-			log.Printf("球员 ID %d 在数据库中未找到，跳过场均更新", pid)
+			slog.DebugContext(ctx, "球员在数据库中未找到，跳过场均更新", slog.String("module", "tx_nba"), slog.Uint64("tx_player_id", uint64(pid)))
 			continue
 		}
 		playerName = player.EnName
@@ -176,11 +182,11 @@ func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []
 		// 避免请求过快
 		time.Sleep(time.Duration(rand.IntN(3)+2) * time.Second)
 
-		log.Printf("开始获取球员 %s (%d) 赛季统计数据", playerName, pid)
+		slog.DebugContext(ctx, "开始获取球员赛季统计数据", slog.String("module", "tx_nba"), slog.String("player", playerName), slog.Uint64("tx_player_id", uint64(pid)))
 		pidStr := strconv.Itoa(int(pid))
 		resp, err := s.client.GetPlayerStats(ctx, pidStr)
 		if err != nil {
-			log.Printf("获取球员 %s (%d) 赛季统计失败: %v", playerName, pid, err)
+			slog.WarnContext(ctx, "获取球员赛季统计失败", slog.String("module", "tx_nba"), slog.String("player", playerName), slog.Uint64("tx_player_id", uint64(pid)), slog.Any("err", err))
 			continue
 		}
 
@@ -216,7 +222,7 @@ func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []
 		}
 
 		if !found {
-			log.Printf("球员 %s 未找到场均统计数据", pidStr)
+			slog.WarnContext(ctx, "球员未找到场均统计数据", slog.String("module", "tx_nba"), slog.String("tx_player_id", pidStr))
 			continue
 		}
 
@@ -224,9 +230,9 @@ func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []
 		seasonStats := entity.PlayerSeasonStats{
 			TxPlayerID:           pid,
 			PlayerName:           playerName,
-			Season:               "2025-26", // 固定为当前赛季
-			SeasonType:           1,         // 常规赛
-			GamesPlayed:          1,         // API 目前没有直接给场次，这里先固定 1
+			Season:               currentNBASeason(),
+			SeasonType:           1, // 常规赛
+			GamesPlayed:          1, // API 目前没有直接给场次，这里先固定 1
 			Minutes:              s.findStatValue(stats, "minutesPG"),
 			RankMin:              s.findStatRank(stats, "minutesPG"),
 			Points:               s.findStatValue(stats, "pointsPG"),
@@ -262,13 +268,13 @@ func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []
 		}).Create(&seasonStats).Error
 
 		if err != nil {
-			log.Printf("保存球员 %s 赛季统计失败: %v", playerName, err)
+			slog.ErrorContext(ctx, "保存球员赛季统计失败", slog.String("module", "tx_nba"), slog.String("player", playerName), slog.Any("err", err))
 		} else {
-			log.Printf("更新球员 %s 赛季统计成功", playerName)
+			slog.DebugContext(ctx, "更新球员赛季统计成功", slog.String("module", "tx_nba"), slog.String("player", playerName))
 		}
 	}
 
-	log.Printf(">>> 赛季场均数据更新完成 <<<")
+	slog.InfoContext(ctx, "赛季场均数据更新完成", slog.String("module", "tx_nba"))
 	return nil
 }
 
@@ -280,23 +286,23 @@ func (s *TxNBAService) SyncPlayerAge(ctx context.Context, playerIDs []uint) erro
 		return fmt.Errorf("查询待补充年龄的球员失败: %w", err)
 	}
 
-	log.Printf(">>> 开始补充球员年龄 (共 %d 人) <<<", len(players))
+	slog.InfoContext(ctx, "开始补充球员年龄", slog.String("module", "tx_nba"), slog.Int("player_count", len(players)))
 
 	updated := 0
 	for _, p := range players {
 		time.Sleep(time.Duration(rand.IntN(2)+1) * time.Second)
 
 		pidStr := strconv.Itoa(int(p.TxPlayerID))
-		log.Printf("获取球员 %s (%s) 年龄信息", p.ShowName, pidStr)
+		slog.DebugContext(ctx, "获取球员年龄信息", slog.String("module", "tx_nba"), slog.String("player", p.ShowName), slog.String("tx_player_id", pidStr))
 
 		resp, err := s.client.GetPlayerInfo(ctx, pidStr)
 		if err != nil {
-			log.Printf("获取球员 %s 详情失败: %v", p.ShowName, err)
+			slog.WarnContext(ctx, "获取球员详情失败", slog.String("module", "tx_nba"), slog.String("player", p.ShowName), slog.Any("err", err))
 			continue
 		}
 
 		if resp.Code != 0 {
-			log.Printf("腾讯 API 返回错误: code=%d msg=%s", resp.Code, resp.Msg)
+			slog.WarnContext(ctx, "腾讯 API 返回错误", slog.String("module", "tx_nba"), slog.Int("code", resp.Code), slog.String("msg", resp.Msg))
 			continue
 		}
 
@@ -312,19 +318,19 @@ func (s *TxNBAService) SyncPlayerAge(ctx context.Context, playerIDs []uint) erro
 			}
 		}
 		if age == 0 {
-			log.Printf("球员 %s 未解析到年龄", p.ShowName)
+			slog.DebugContext(ctx, "球员未解析到年龄", slog.String("module", "tx_nba"), slog.String("player", p.ShowName))
 			continue
 		}
 
 		if err := playerRepo.UpdateAge(ctx, p.PlayerID, age); err != nil {
-			log.Printf("更新球员 %s 年龄失败: %v", p.ShowName, err)
+			slog.ErrorContext(ctx, "更新球员年龄失败", slog.String("module", "tx_nba"), slog.String("player", p.ShowName), slog.Any("err", err))
 			continue
 		}
 		updated++
-		log.Printf(">> 更新球员 %s 年龄为 %d", p.ShowName, age)
+		slog.DebugContext(ctx, "更新球员年龄成功", slog.String("module", "tx_nba"), slog.String("player", p.ShowName), slog.Uint64("age", uint64(age)))
 	}
 
-	log.Printf(">>> 球员年龄补充完成，成功更新 %d 人 <<<", updated)
+	slog.InfoContext(ctx, "球员年龄补充完成", slog.String("module", "tx_nba"), slog.Int("updated", updated))
 	return nil
 }
 
@@ -338,7 +344,7 @@ func (s *TxNBAService) SyncPlayers(ctx context.Context, teamID string) error {
 	for id := 1; id <= 30; id++ {
 		tid := strconv.Itoa(id)
 		if err := s.syncTeamPlayers(ctx, tid); err != nil {
-			log.Printf("同步球队 %s 球员信息失败: %v", tid, err)
+			slog.ErrorContext(ctx, "同步球队球员信息失败", slog.String("module", "tx_nba"), slog.String("team_id", tid), slog.Any("err", err))
 		}
 		// 避免请求过快
 		time.Sleep(1 * time.Second)
@@ -477,7 +483,7 @@ func (s *TxNBAService) syncTeamPlayers(ctx context.Context, teamID string) error
 		return fmt.Errorf("未知球队 ID: %s", teamID)
 	}
 
-	log.Printf(">>> 开始同步球队阵容: %s (%s) <<<", teamID, teamName)
+	slog.InfoContext(ctx, "开始同步球队阵容", slog.String("module", "tx_nba"), slog.String("team_id", teamID), slog.String("team_name", teamName))
 
 	resp, err := s.client.GetTeamLineup(ctx, teamID)
 	if err != nil {
@@ -510,13 +516,13 @@ func (s *TxNBAService) syncTeamPlayers(ctx context.Context, teamID string) error
 		player.EnName = p.EnName
 
 		if err := s.db.WithContext(ctx).Save(&player).Error; err != nil {
-			log.Printf("更新球员 %s (%d) 失败: %v", player.ShowName, player.ID, err)
+			slog.ErrorContext(ctx, "更新球员失败", slog.String("module", "tx_nba"), slog.String("player", player.ShowName), slog.Uint64("id", uint64(player.ID)), slog.Any("err", err))
 			continue
 		}
 		updatedCount++
 	}
 
-	log.Printf("球队 %s 同步完成，更新完成数: %d", teamName, updatedCount)
+	slog.InfoContext(ctx, "球队阵容同步完成", slog.String("module", "tx_nba"), slog.String("team_name", teamName), slog.Int("updated", updatedCount))
 	return nil
 }
 
@@ -553,4 +559,14 @@ func (s *TxNBAService) findStatRank(stats []struct {
 		}
 	}
 	return 0
+}
+
+func currentNBASeason() string {
+	if s := strings.TrimSpace(os.Getenv("NBA_SEASON")); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(os.Getenv("IPI_SEASON")); s != "" {
+		return s
+	}
+	return "2025-26"
 }

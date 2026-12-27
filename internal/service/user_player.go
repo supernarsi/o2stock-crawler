@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/consts"
 	"o2stock-crawler/internal/db"
@@ -130,7 +130,7 @@ func (s *UserPlayerService) GetUserPlayers(ctx context.Context, userID uint) ([]
 	var badgeMap map[uint]*dto.Badges
 	extras, err := s.playerRepo.GetExtraByPlayerIDs(ctx, playerIDs)
 	if err != nil {
-		log.Printf("failed to get player extra info: %v", err)
+		slog.WarnContext(ctx, "failed to get player extra info", slog.String("module", "user_player"), slog.Any("err", err))
 	} else {
 		badgeMap = make(map[uint]*dto.Badges)
 		for _, e := range extras {
@@ -204,7 +204,7 @@ func (s *UserPlayerService) GetUserFavPlayers(ctx context.Context, userID uint) 
 	var badgeMap map[uint]*dto.Badges
 	extras, err := s.playerRepo.GetExtraByPlayerIDs(ctx, favIDs)
 	if err != nil {
-		log.Printf("failed to get player extra info: %v", err)
+		slog.WarnContext(ctx, "failed to get player extra info", slog.String("module", "user_player"), slog.Any("err", err))
 	} else {
 		badgeMap = make(map[uint]*dto.Badges)
 		for _, e := range extras {

@@ -3,13 +3,13 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
-	"net/http"
+	"log/slog"
+
+	"o2stock-crawler/internal/config"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/entity"
-
-	jsoniter "github.com/json-iterator/go"
+	"o2stock-crawler/internal/wechat"
 )
 
 type FeedbackService struct {
@@ -17,14 +17,23 @@ type FeedbackService struct {
 	dbConfig *db.Config
 	repo     repositories.FeedbackRepositoryInterface
 	userRepo repositories.UserRepositoryInterface
+	wxClient *wechat.Client
 }
 
 func NewFeedbackService(db *db.DB, dbConfig *db.Config, repo repositories.FeedbackRepositoryInterface, userRepo repositories.UserRepositoryInterface) *FeedbackService {
+	var wxClient *wechat.Client
+	if dbConfig != nil {
+		wxClient = wechat.NewClient(config.WechatConfig{
+			AppID:     dbConfig.WxAppID,
+			AppSecret: dbConfig.WxAppSecret,
+		})
+	}
 	return &FeedbackService{
 		db:       db,
 		dbConfig: dbConfig,
 		repo:     repo,
 		userRepo: userRepo,
+		wxClient: wxClient,
 	}
 }
 
@@ -40,14 +49,21 @@ func (s *FeedbackService) SubmitFeedback(ctx context.Context, uid uint, code, co
 		if err == nil && user != nil {
 			wxOpenID = user.WxOpenID
 		} else {
-			log.Printf("submit feedback: failed to get user by id %d: %v", uid, err)
+			slog.WarnContext(ctx, "submit feedback: failed to get user by id",
+				slog.String("module", "feedback"),
+				slog.Uint64("user_id", uint64(uid)),
+				slog.Any("err", err),
+			)
 		}
-	} else if code != "" {
-		wxResp, err := s.code2Session(ctx, code)
+	} else if code != "" && s.wxClient != nil {
+		wxResp, err := s.wxClient.Code2Session(ctx, code)
 		if err == nil && wxResp != nil {
 			wxOpenID = wxResp.OpenID
 		} else {
-			log.Printf("submit feedback: failed to get openid from code: %v", err)
+			slog.WarnContext(ctx, "submit feedback: failed to get openid from code",
+				slog.String("module", "feedback"),
+				slog.Any("err", err),
+			)
 		}
 	}
 
@@ -65,30 +81,4 @@ func (s *FeedbackService) SubmitFeedback(ctx context.Context, uid uint, code, co
 	}
 
 	return nil
-}
-
-func (s *FeedbackService) code2Session(ctx context.Context, code string) (*WechatLoginResponse, error) {
-	if s.dbConfig.WxAppID == "" || s.dbConfig.WxAppSecret == "" {
-		return nil, fmt.Errorf("missing wechat config")
-	}
-	url := fmt.Sprintf("https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
-		s.dbConfig.WxAppID, s.dbConfig.WxAppSecret, code)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	var result WechatLoginResponse
-	if err := jsoniter.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	if result.ErrCode != 0 {
-		return nil, fmt.Errorf("wechat api error: %d %s", result.ErrCode, result.ErrMsg)
-	}
-	return &result, nil
 }

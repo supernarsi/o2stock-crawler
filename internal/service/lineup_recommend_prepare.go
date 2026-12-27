@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -19,14 +19,14 @@ func (s *LineupRecommendService) ensureGamePlayersForDate(ctx context.Context, g
 	if err != nil {
 		return err
 	}
-	log.Printf("球员薪资库: %d 名球员", salaryCount)
+	slog.InfoContext(ctx, "已加载球员薪资库", slog.String("module", "lineup_prepare"), slog.Int("salary_count", salaryCount))
 
 	// 更新 nba_player_salary 表的 combat_power（最近 10 场有效比赛场均战力）
 	salaryRepo := repositories.NewNBAPlayerSalaryRepository(s.db.DB)
 	if err := salaryRepo.UpdateCombatPowerFromRecentStats(ctx); err != nil {
-		log.Printf("更新 combat_power 失败：%v", err)
+		slog.WarnContext(ctx, "更新 combat_power 失败", slog.String("module", "lineup_prepare"), slog.Any("err", err))
 	} else {
-		log.Println("已更新 nba_player_salary.combat_power")
+		slog.InfoContext(ctx, "已更新 nba_player_salary.combat_power", slog.String("module", "lineup_prepare"))
 	}
 
 	existingPlayers, err := gamePlayerRepo.GetByGameDate(ctx, gameDate)
@@ -42,7 +42,7 @@ func (s *LineupRecommendService) ensureGamePlayersForDate(ctx context.Context, g
 		return fmt.Errorf("获取官方赛程失败: %w", err)
 	}
 	if len(games) == 0 {
-		log.Printf("官方赛程显示该日期无比赛: %s", gameDate)
+		slog.InfoContext(ctx, "官方赛程显示该日期无比赛", slog.String("module", "lineup_prepare"), slog.String("game_date", gameDate))
 		return nil
 	}
 
@@ -63,9 +63,17 @@ func (s *LineupRecommendService) ensureGamePlayersForDate(ctx context.Context, g
 		return fmt.Errorf("自动生成候选球员失败: %w", err)
 	}
 
-	log.Printf("已根据官方赛程自动生成候选池: 比赛=%d, 球员=%d", len(games), len(players))
+	slog.InfoContext(ctx, "已根据官方赛程自动生成候选池",
+		slog.String("module", "lineup_prepare"),
+		slog.String("game_date", gameDate),
+		slog.Int("games", len(games)),
+		slog.Int("players", len(players)),
+	)
 	if len(missingTeamIDs) > 0 {
-		log.Printf("警告: 以下球队在 nba_player_salary 中无球员数据: %s", strings.Join(missingTeamIDs, ", "))
+		slog.WarnContext(ctx, "部分球队在 nba_player_salary 中无球员数据",
+			slog.String("module", "lineup_prepare"),
+			slog.String("missing_teams", strings.Join(missingTeamIDs, ", ")),
+		)
 	}
 	return nil
 }
@@ -83,13 +91,13 @@ func (s *LineupRecommendService) syncPlayerSalaryLibrary(ctx context.Context) (i
 			return 0, fmt.Errorf("同步 nba_player_salary 失败: %w", err)
 		}
 		if err := salaryRepo.SyncTxPlayerIDFromPlayers(ctx); err != nil {
-			log.Printf("同步 tx_player_id 失败：%v", err)
+			slog.WarnContext(ctx, "同步 tx_player_id 失败", slog.String("module", "lineup_prepare"), slog.Any("err", err))
 		}
 		return len(rows), nil
 	}
 
 	if err := salaryRepo.SyncTxPlayerIDFromPlayers(ctx); err != nil {
-		log.Printf("同步 tx_player_id 失败：%v", err)
+		slog.WarnContext(ctx, "同步 tx_player_id 失败", slog.String("module", "lineup_prepare"), slog.Any("err", err))
 	}
 
 	count, err := salaryRepo.Count(ctx)

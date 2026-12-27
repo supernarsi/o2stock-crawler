@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,7 +37,7 @@ func NewLineupNotifyService(database *db.DB, wc *wechat.Client) *LineupNotifySer
 
 // RunDailyNotify 执行每日阵容推荐推送
 func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
-	log.Printf("[lineup-notify] 开始执行每日阵容订阅推送")
+	slog.InfoContext(ctx, "start daily lineup notify", slog.String("module", "lineup_notify"))
 
 	// 1. 获取当日 Rank=1 的 AI 推荐阵容
 	todayStr := time.Now().Format("2006-01-02")
@@ -55,7 +55,10 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 	}
 
 	if targetRec == nil {
-		log.Printf("[lineup-notify] 当日 (%s) 无 Rank=1 的 AI 推荐阵容，跳过推送", todayStr)
+		slog.InfoContext(ctx, "no rank-1 AI recommendation today, skip notify",
+			slog.String("module", "lineup_notify"),
+			slog.String("date", todayStr),
+		)
 		return nil
 	}
 
@@ -65,7 +68,7 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 		return fmt.Errorf("get active subscribers: %w", err)
 	}
 	if len(subs) == 0 {
-		log.Printf("[lineup-notify] 暂无活跃订阅用户，跳过推送")
+		slog.InfoContext(ctx, "no active lineup subscribers, skip notify", slog.String("module", "lineup_notify"))
 		return nil
 	}
 
@@ -102,13 +105,21 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 			defer func() { <-sem }()
 
 			if err := s.wechat.SendLineupNotify(openid, templateID, page, targetRec.TotalPredictedPower); err != nil {
-				log.Printf("[lineup-notify] 推送失败 uid=%d: %v", uid, err)
+				slog.ErrorContext(ctx, "send lineup notify failed",
+					slog.String("module", "lineup_notify"),
+					slog.Uint64("user_id", uint64(uid)),
+					slog.Any("err", err),
+				)
 				return
 			}
 
 			// 推送成功，更新统计信息
 			if err := s.subscribeRepo.UpdatePushStats(ctx, uid); err != nil {
-				log.Printf("[lineup-notify] 更新推送统计失败 uid=%d: %v", uid, err)
+				slog.ErrorContext(ctx, "update lineup push stats failed",
+					slog.String("module", "lineup_notify"),
+					slog.Uint64("user_id", uint64(uid)),
+					slog.Any("err", err),
+				)
 			} else {
 				successCount.Add(1)
 			}
@@ -116,7 +127,11 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 	}
 
 	wg.Wait()
-	log.Printf("[lineup-notify] 每日阵容推送完成，成功推送人数: %d/%d", successCount.Load(), len(subs))
+	slog.InfoContext(ctx, "daily lineup notify completed",
+		slog.String("module", "lineup_notify"),
+		slog.Int("success", int(successCount.Load())),
+		slog.Int("total", len(subs)),
+	)
 
 	return nil
 }

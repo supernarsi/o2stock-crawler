@@ -1,0 +1,34 @@
+[Unit]
+Description=O2Stock API Service
+Documentation=https://github.com/narsihuang/o2stock-crawler
+After=network-online.target mysql.service mysqld.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 如需降权运行，可先创建用户 useradd -r -s /sbin/nologin o2stock 并 chown -R o2stock:o2stock /app/o2stock
+User=root
+Group=root
+
+WorkingDirectory=/app/o2stock
+EnvironmentFile=/app/o2stock/.env
+ExecStart=/app/o2stock/current/o2stock-api
+
+# 优雅停机（与程序内 SIGTERM 10s 连接排空配合）
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+# 异常自动重启
+Restart=always
+RestartSec=5s
+
+# 文件描述符限制
+LimitNOFILE=65535
+
+# 日志接入 journalctl（程序原生直写 journald socket，stderr 兜底捕获 runtime panic）
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=o2stock-api
+
+[Install]
+WantedBy=multi-user.target

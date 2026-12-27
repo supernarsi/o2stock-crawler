@@ -3,7 +3,7 @@ package crawler
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -52,7 +52,10 @@ type InjuryReport struct {
 func (c *InjuryClient) GetInjuryReports(ctx context.Context) ([]InjuryReport, error) {
 	url := "https://www.espn.com/nba/injuries"
 
-	log.Printf("由 ESPN 获取 NBA 伤病报告: %s", url)
+	slog.InfoContext(ctx, "fetching NBA injury reports from ESPN",
+		slog.String("module", "injury_client"),
+		slog.String("url", url),
+	)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -119,7 +122,10 @@ func (c *InjuryClient) GetInjuryReports(ctx context.Context) ([]InjuryReport, er
 		})
 	})
 
-	log.Printf("从 ESPN 获取到 %d 条伤病报告", len(reports))
+	slog.InfoContext(ctx, "fetched NBA injury reports from ESPN",
+		slog.String("module", "injury_client"),
+		slog.Int("count", len(reports)),
+	)
 	return reports, nil
 }
 

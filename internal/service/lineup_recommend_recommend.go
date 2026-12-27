@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db/repositories"
@@ -13,7 +13,7 @@ import (
 
 // GenerateRecommendation 生成指定日期的推荐阵容。
 func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gameDate string) error {
-	log.Printf(">>> 开始生成推荐阵容 — %s <<<", gameDate)
+	slog.InfoContext(ctx, "开始生成推荐阵容", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate))
 
 	if err := s.ensureGamePlayersForDate(ctx, gameDate); err != nil {
 		return err
@@ -26,13 +26,13 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 		return fmt.Errorf("查询候选球员失败: %w", err)
 	}
 	if len(allPlayers) == 0 {
-		log.Printf("该日期无比赛数据: %s", gameDate)
+		slog.InfoContext(ctx, "该日期无比赛数据", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate))
 		return nil
 	}
-	log.Printf("候选球员池: %d 人", len(allPlayers))
+	slog.InfoContext(ctx, "候选球员池加载完成", slog.String("module", "lineup_recommend"), slog.Int("count", len(allPlayers)))
 	historicalMode := isHistoricalGameDate(gameDate)
 	if historicalMode {
-		log.Printf("历史日期推荐模式: %s，将禁用实时伤病并仅使用赛前历史数据", gameDate)
+		slog.InfoContext(ctx, "启用历史日期推荐模式（禁用实时伤病）", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate))
 	}
 
 	// 2. 获取伤病报告
@@ -46,31 +46,49 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 		if err != nil {
 			if snapshotMap, ok := s.loadInjurySnapshotMap(ctx, gameDate); ok {
 				injuryMap = snapshotMap
-				log.Printf("获取伤病报告失败，沿用已有伤病快照: %d 条 (日期=%s, err=%v)", len(injuryMap), normalizeInjurySnapshotGameDate(gameDate), err)
+				slog.WarnContext(ctx, "获取伤病报告失败，沿用已有伤病快照",
+					slog.String("module", "lineup_recommend"),
+					slog.Int("count", len(injuryMap)),
+					slog.String("snapshot_date", normalizeInjurySnapshotGameDate(gameDate)),
+					slog.Any("err", err),
+				)
 			} else {
 				injuryMap, snapshotRows = buildFullAvailabilityInjuryFallback(allPlayers)
 				if persistErr := s.persistInjurySnapshots(ctx, gameDate, snapshotRows); persistErr != nil {
-					log.Printf("获取伤病报告失败，且无历史快照，已按全员可用回退，但保存回退快照失败: err=%v persist_err=%v", err, persistErr)
+					slog.WarnContext(ctx, "获取伤病报告失败且回退快照保存失败",
+						slog.String("module", "lineup_recommend"),
+						slog.Any("err", err),
+						slog.Any("persist_err", persistErr),
+					)
 				} else {
-					log.Printf("获取伤病报告失败，且无历史快照，已按全员可用回退并保存快照: %d 条 (日期=%s, err=%v)", len(snapshotRows), normalizeInjurySnapshotGameDate(gameDate), err)
+					slog.WarnContext(ctx, "获取伤病报告失败，已按全员可用回退并保存快照",
+						slog.String("module", "lineup_recommend"),
+						slog.Int("count", len(snapshotRows)),
+						slog.String("snapshot_date", normalizeInjurySnapshotGameDate(gameDate)),
+						slog.Any("err", err),
+					)
 				}
 			}
 		} else {
 			if err := s.persistInjurySnapshots(ctx, gameDate, snapshotRows); err != nil {
-				log.Printf("保存伤病快照失败: %v", err)
+				slog.ErrorContext(ctx, "保存伤病快照失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 			} else {
-				log.Printf("伤病快照已保存: %d 条 (日期=%s)", len(snapshotRows), normalizeInjurySnapshotGameDate(gameDate))
+				slog.InfoContext(ctx, "伤病快照已保存",
+					slog.String("module", "lineup_recommend"),
+					slog.Int("count", len(snapshotRows)),
+					slog.String("snapshot_date", normalizeInjurySnapshotGameDate(gameDate)),
+				)
 			}
 		}
 	} else {
 		if snapshotMap, ok := s.loadInjurySnapshotMap(ctx, gameDate); ok {
 			injuryMap = snapshotMap
-			log.Printf("历史伤病快照: 命中 %d 名球员", len(injuryMap))
+			slog.InfoContext(ctx, "历史伤病快照命中", slog.String("module", "lineup_recommend"), slog.Int("count", len(injuryMap)))
 		} else {
-			log.Printf("历史伤病快照缺失: %s，将继续跳过伤病因素", gameDate)
+			slog.WarnContext(ctx, "历史伤病快照缺失，跳过伤病因素", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate))
 		}
 	}
-	log.Printf("伤病报告: 匹配到 %d 名球员", len(injuryMap))
+	slog.InfoContext(ctx, "伤病报告匹配完成", slog.String("module", "lineup_recommend"), slog.Int("matched", len(injuryMap)))
 
 	// 3. 获取 DB 球员数据（用于增强预测）
 	rawDBPlayerMap := s.loadDBPlayerMap(ctx, allPlayers)
@@ -78,28 +96,28 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 	if historicalMode {
 		dbPlayerMap = stripPredictAnchors(rawDBPlayerMap)
 	}
-	log.Printf("DB 球员匹配: %d / %d", len(dbPlayerMap), len(allPlayers))
+	slog.InfoContext(ctx, "DB 球员匹配完成", slog.String("module", "lineup_recommend"), slog.Int("matched", len(dbPlayerMap)), slog.Int("total", len(allPlayers)))
 	salaryTxMap := s.loadSalaryTxPlayerIDMap(ctx, allPlayers)
 	txPlayerIDMap, txMapSummary := s.buildRecommendTxPlayerIDMap(ctx, allPlayers, salaryTxMap)
-	log.Printf(
-		"TX 球员映射: %d / %d (salary=%d, 手工=%d, lineup=%d)",
-		len(txPlayerIDMap),
-		len(allPlayers),
-		txMapSummary.SalaryCount,
-		txMapSummary.ManualCount,
-		txMapSummary.LineupFallbackCount,
+	slog.InfoContext(ctx, "TX 球员映射完成",
+		slog.String("module", "lineup_recommend"),
+		slog.Int("mapped", len(txPlayerIDMap)),
+		slog.Int("total", len(allPlayers)),
+		slog.Int("salary", txMapSummary.SalaryCount),
+		slog.Int("manual", txMapSummary.ManualCount),
+		slog.Int("lineup", txMapSummary.LineupFallbackCount),
 	)
 
 	// 4. 加载历史战绩数据
 	statsRepo := repositories.NewStatsRepository(s.db.DB)
 	gameStatsMap := s.loadGameStatsMap(ctx, statsRepo, txPlayerIDMap, gameDate, historicalMode)
-	log.Printf("历史战绩数据: %d 名球员有记录", len(gameStatsMap))
+	slog.InfoContext(ctx, "加载历史战绩数据", slog.String("module", "lineup_recommend"), slog.Int("players", len(gameStatsMap)))
 	seasonStatsMap := s.loadSeasonStatsMap(ctx, statsRepo, txPlayerIDMap, gameDate, historicalMode)
-	log.Printf("赛季场均数据: %d 名球员有记录", len(seasonStatsMap))
+	slog.InfoContext(ctx, "加载赛季场均数据", slog.String("module", "lineup_recommend"), slog.Int("players", len(seasonStatsMap)))
 	teamMatchupMap := s.loadTeamMatchupMetrics(ctx, statsRepo, gameDate, historicalMode)
-	log.Printf("对手 DefRating/Pace 数据: %d 支球队", len(teamMatchupMap))
+	slog.InfoContext(ctx, "加载对手 DefRating/Pace 数据", slog.String("module", "lineup_recommend"), slog.Int("teams", len(teamMatchupMap)))
 	dvpFactorMap := s.buildDVPFactorMap(allPlayers, txPlayerIDMap, gameStatsMap)
-	log.Printf("对手 DvP 数据: %d 支球队", len(dvpFactorMap))
+	slog.InfoContext(ctx, "加载对手 DvP 数据", slog.String("module", "lineup_recommend"), slog.Int("teams", len(dvpFactorMap)))
 
 	// 5. 对每位球员预测战力
 	pctx := PredictionContext{
@@ -135,9 +153,9 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 	}
 
 	if err := gamePlayerRepo.BatchUpdatePredictedPower(ctx, allPlayers); err != nil {
-		log.Printf("批量更新 predicted_power 失败: %v", err)
+		slog.ErrorContext(ctx, "批量更新 predicted_power 失败", slog.String("module", "lineup_recommend"), slog.Any("err", err))
 	}
-	log.Printf("有效球员: %d 人 (战力 > 0)", effectiveCount)
+	slog.InfoContext(ctx, "球员战力预测完成", slog.String("module", "lineup_recommend"), slog.Int("effective_players", effectiveCount))
 
 	candidates = applyTeamExposurePenalty(candidates)
 
@@ -145,7 +163,7 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 	topLineups := s.solveOptimalLineup(candidates, defaultSalaryCap, defaultPickCount, defaultTopN)
 	topLineups = s.ensureFullAvailabilityLineup(topLineups, candidates, defaultSalaryCap, defaultPickCount, defaultTopN)
 	if len(topLineups) == 0 {
-		log.Println("未找到可行阵容")
+		slog.WarnContext(ctx, "未找到可行阵容", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate))
 		return nil
 	}
 
@@ -181,19 +199,19 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 			injuryMap,
 		)
 		if err != nil {
-			log.Printf("构建%s候选失败: %v", spec.title, err)
+			slog.WarnContext(ctx, "构建均值推荐候选失败", slog.String("module", "lineup_recommend"), slog.String("title", spec.title), slog.Any("err", err))
 			continue
 		}
-		log.Printf(
-			"%s候选: lookback=%d, 候选=%d, NBA映射=%d(手工兜底=%d), 历史命中=%d, 历史不足=%d, 伤病排除=%d",
-			spec.title,
-			summary.LookbackGames,
-			summary.CandidateCount,
-			summary.MappedNBACount,
-			summary.ManualMapApplied,
-			summary.HistoryHitCount,
-			summary.InsufficientHistory,
-			summary.InjuryFilteredCount,
+		slog.InfoContext(ctx, "构建均值推荐候选完成",
+			slog.String("module", "lineup_recommend"),
+			slog.String("title", spec.title),
+			slog.Int("lookback", summary.LookbackGames),
+			slog.Int("candidates", summary.CandidateCount),
+			slog.Int("mapped_nba", summary.MappedNBACount),
+			slog.Int("manual_map", summary.ManualMapApplied),
+			slog.Int("history_hit", summary.HistoryHitCount),
+			slog.Int("insufficient_history", summary.InsufficientHistory),
+			slog.Int("injury_filtered", summary.InjuryFilteredCount),
 		)
 
 		lineups := s.solveOptimalLineup(benchmarkCandidates, defaultSalaryCap, defaultPickCount, defaultTopN)
@@ -205,7 +223,7 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 			defaultTopN,
 		)
 		if len(lineups) == 0 {
-			log.Printf("%s未找到可行阵容: %s", spec.title, gameDate)
+			slog.WarnContext(ctx, "均值推荐未找到可行阵容", slog.String("module", "lineup_recommend"), slog.String("title", spec.title), slog.String("game_date", gameDate))
 			continue
 		}
 		recommendationSets = append(recommendationSets, recommendationSet{
@@ -240,7 +258,7 @@ func (s *LineupRecommendService) GenerateRecommendation(ctx context.Context, gam
 		s.printRecommendations(gameDate, set.title, set.lineups)
 	}
 
-	log.Printf(">>> 推荐完成，结果已保存到 lineup_recommendation 表 <<<")
+	slog.InfoContext(ctx, "推荐完成，结果已保存到 lineup_recommendation 表", slog.String("module", "lineup_recommend"), slog.String("game_date", gameDate), slog.Int("saved_rows", len(recs)))
 	return nil
 }
 
@@ -271,13 +289,13 @@ func (s *LineupRecommendService) ensureFullAvailabilityLineup(
 		fullAvailabilityCandidates = append(fullAvailabilityCandidates, candidate)
 	}
 	if len(fullAvailabilityCandidates) < pickCount {
-		log.Printf("全员可用阵容保底失败: 可用候选不足 %d 人", pickCount)
+		slog.Warn("全员可用阵容保底失败: 可用候选不足", slog.String("module", "lineup_recommend"), slog.Int("pick_count", pickCount))
 		return lineups
 	}
 
 	healthyLineups := s.solveOptimalLineup(fullAvailabilityCandidates, salaryCap, pickCount, 1)
 	if len(healthyLineups) == 0 {
-		log.Printf("全员可用阵容保底失败: 未找到满足工资帽的健康阵容")
+		slog.Warn("全员可用阵容保底失败: 未找到满足工资帽的健康阵容", slog.String("module", "lineup_recommend"))
 		return lineups
 	}
 

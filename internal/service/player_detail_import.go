@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"o2stock-crawler/internal/db/repositories"
 	"os"
 	"path/filepath"
@@ -73,7 +73,12 @@ func (s *PlayersService) ImportPlayerDetailJSONFromDir(ctx context.Context, data
 		stats.Updated++
 	}
 
-	log.Printf("detail_json 导入完成: updated=%d, not_found=%d, invalid=%d", stats.Updated, stats.NotFound, stats.Invalid)
+	slog.InfoContext(ctx, "detail_json 导入完成",
+		slog.String("module", "player_detail_import"),
+		slog.Int("updated", stats.Updated),
+		slog.Int("not_found", stats.NotFound),
+		slog.Int("invalid", stats.Invalid),
+	)
 	return stats, nil
 }
 

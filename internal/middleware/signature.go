@@ -5,59 +5,90 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/db"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// NonceCache prevents replay attacks by storing recent nonces
+const (
+	maxSignatureBodyBytes = 2 << 20 // 2MB
+	maxNonceCacheEntries  = 100000
+	nonceExpiration       = 10 * time.Minute
+)
+
+// NonceCache prevents replay attacks by storing recent nonces.
 type NonceCache struct {
 	cache sync.Map
+	count atomic.Int64
 }
 
 func (c *NonceCache) Add(nonce string) {
-	c.cache.Store(nonce, time.Now())
+	if c.count.Load() >= maxNonceCacheEntries {
+		c.evictExpired(nonceExpiration)
+	}
+	if _, loaded := c.cache.LoadOrStore(nonce, time.Now()); !loaded {
+		c.count.Add(1)
+	}
 }
 
 func (c *NonceCache) Exists(nonce string) bool {
-	_, ok := c.cache.Load(nonce)
-	return ok
+	v, ok := c.cache.Load(nonce)
+	if !ok {
+		return false
+	}
+	if t, ok := v.(time.Time); ok && time.Since(t) > nonceExpiration {
+		if _, deleted := c.cache.LoadAndDelete(nonce); deleted {
+			c.count.Add(-1)
+		}
+		return false
+	}
+	return true
 }
 
-// Cleanup removes expired nonces
+func (c *NonceCache) evictExpired(expiration time.Duration) {
+	now := time.Now()
+	c.cache.Range(func(key, value any) bool {
+		if t, ok := value.(time.Time); ok && now.Sub(t) > expiration {
+			if _, deleted := c.cache.LoadAndDelete(key); deleted {
+				c.count.Add(-1)
+			}
+		}
+		return true
+	})
+}
+
+// Cleanup removes expired nonces periodically.
 func (c *NonceCache) Cleanup(expiration time.Duration) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
-		now := time.Now()
-		c.cache.Range(func(key, value any) bool {
-			if t, ok := value.(time.Time); ok {
-				if now.Sub(t) > expiration {
-					c.cache.Delete(key)
-				}
-			}
-			return true
-		})
+		c.evictExpired(expiration)
 	}
 }
 
 var (
-	nonceCache = &NonceCache{}
-	once       sync.Once
+	nonceCache       = &NonceCache{}
+	nonceCleanupOnce sync.Once
 )
 
-func init() {
-	go nonceCache.Cleanup(10 * time.Minute) // Cleanup nonces older than 10 minutes (timestamp check is +/- 5 min)
+func ensureNonceCleanupStarted() {
+	nonceCleanupOnce.Do(func() {
+		go nonceCache.Cleanup(nonceExpiration)
+	})
 }
 
-// SignatureMiddleware creates a new signature verification middleware
+// SignatureMiddleware creates a new signature verification middleware.
 func SignatureMiddleware(cfg *db.Config) Middleware {
+	ensureNonceCleanupStarted()
+
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if !cfg.EnableSignature {
@@ -65,9 +96,12 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 				return
 			}
 
-			// Debug bypass
-			if cfg.SignatureDebugKey != "" && r.Header.Get("x-debug") == cfg.SignatureDebugKey {
-				log.Println("[DEBUG] Signature verification skipped due to xdebug header")
+			// Debug bypass：仅在 DEBUG=true 且配置了 SignatureDebugKey 时允许跳过
+			if cfg.Debug && cfg.SignatureDebugKey != "" && r.Header.Get("x-debug") == cfg.SignatureDebugKey {
+				slog.DebugContext(r.Context(), "signature verification skipped by debug header",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+				)
 				next(w, r)
 				return
 			}
@@ -78,7 +112,10 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 			nonce := r.Header.Get("x-nonce")
 
 			if sig == "" || tsStr == "" || nonce == "" {
-				log.Println("[Signature] Missing headers")
+				slog.WarnContext(r.Context(), "signature verification failed: missing headers",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Missing signature headers"))
 				return
@@ -87,14 +124,21 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 			// 2. Validate timestamp
 			ts, err := strconv.ParseInt(tsStr, 10, 64)
 			if err != nil {
-				log.Printf("[Signature] Invalid timestamp: %s", tsStr)
+				slog.WarnContext(r.Context(), "signature verification failed: invalid timestamp",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Invalid timestamp"))
 				return
 			}
 			now := time.Now().Unix()
 			if now-ts > 300 || ts-now > 300 { // +/- 5 minutes
-				log.Printf("[Signature] Timestamp expired: %d (now: %d)", ts, now)
+				slog.WarnContext(r.Context(), "signature verification failed: timestamp expired",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+					slog.Int64("timestamp", ts),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Timestamp expired"))
 				return
@@ -102,25 +146,46 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 
 			// 3. Validate nonce
 			if len(nonce) < 16 {
-				log.Printf("[Signature] Nonce too short: %s", nonce)
+				slog.WarnContext(r.Context(), "signature verification failed: nonce too short",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Nonce too short"))
 				return
 			}
 			if nonceCache.Exists(nonce) {
-				log.Printf("[Signature] Nonce reused: %s", nonce)
+				slog.WarnContext(r.Context(), "signature verification failed: nonce reused",
+					slog.String("module", "signature"),
+					slog.String("path", r.URL.Path),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Nonce reused"))
 				return
 			}
 			nonceCache.Add(nonce)
 
-			// 4. Read body
+			// 4. Read body with size limit
 			var bodyBytes []byte
 			if r.Body != nil {
-				bodyBytes, err = io.ReadAll(r.Body)
+				limited := http.MaxBytesReader(w, r.Body, maxSignatureBodyBytes)
+				bodyBytes, err = io.ReadAll(limited)
 				if err != nil {
-					log.Printf("[Signature] Failed to read body: %v", err)
+					var maxErr *http.MaxBytesError
+					if errors.As(err, &maxErr) {
+						slog.WarnContext(r.Context(), "signature verification failed: request body too large",
+							slog.String("module", "signature"),
+							slog.String("path", r.URL.Path),
+						)
+						w.WriteHeader(http.StatusRequestEntityTooLarge)
+						writeJSON(w, api.Error(http.StatusRequestEntityTooLarge, "Request body too large"))
+						return
+					}
+					slog.ErrorContext(r.Context(), "signature verification failed: read body error",
+						slog.String("module", "signature"),
+						slog.String("path", r.URL.Path),
+						slog.Any("err", err),
+					)
 					w.WriteHeader(http.StatusInternalServerError)
 					writeJSON(w, api.Error(http.StatusInternalServerError, "Failed to read body"))
 					return
@@ -128,11 +193,9 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 				r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes)) // Restore body
 			}
 
-			// 5. Calculate digest
-			// Content: Method + Path + Timestamp + Nonce + Body Digest
+			// 5. Calculate digest: Method + RequestURI + Timestamp + Nonce + Body Digest
 			bodyHash := sha256.Sum256(bodyBytes)
 			bodyDigest := hex.EncodeToString(bodyHash[:])
-
 			raw := fmt.Sprintf("%s%s%s%s%s", r.Method, r.URL.RequestURI(), tsStr, nonce, bodyDigest)
 
 			// 6. Calculate HMAC
@@ -141,7 +204,11 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 			expectedSig := hex.EncodeToString(mac.Sum(nil))
 
 			if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
-				log.Printf("[Signature] Verification failed. Raw: %s, Expected: %s, Got: %s", raw, expectedSig, sig)
+				slog.WarnContext(r.Context(), "signature verification failed: digest mismatch",
+					slog.String("module", "signature"),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path),
+				)
 				w.WriteHeader(http.StatusUnauthorized)
 				writeJSON(w, api.Error(http.StatusUnauthorized, "Invalid signature"))
 				return

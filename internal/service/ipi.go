@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"math"
 	"slices"
 	"sort"
@@ -531,14 +531,14 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 			return nil, err
 		}
 	}
-	log.Printf("[IPI] 初始候选球员数: %d", len(players))
+	slog.InfoContext(ctx, "IPI 初始候选球员", slog.String("module", "ipi"), slog.Int("count", len(players)))
 
 	// 倒挂指数使用全量排名基准，避免子集计算时出现排名偏移
 	rankData, err := s.BuildRankData(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("build rank data: %w", err)
 	}
-	log.Printf("[IPI] 排名基准球员数: %d", rankData.n)
+	slog.InfoContext(ctx, "IPI 排名基准球员", slog.String("module", "ipi"), slog.Int("count", rankData.n))
 
 	// 排除低价噪声样本（此前仅定义常量，未真正生效）
 	prevCount := len(players)
@@ -549,7 +549,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 	}
 	players = playersWithMinPrice
-	log.Printf("[IPI] 价格过滤(>%d): %d -> %d", minPriceForIPI, prevCount, len(players))
+	slog.InfoContext(ctx, "IPI 价格过滤", slog.String("module", "ipi"), slog.Uint64("min_price", uint64(minPriceForIPI)), slog.Int("before", prevCount), slog.Int("after", len(players)))
 
 	txIDs := make([]uint, 0, len(players))
 	for _, p := range players {
@@ -577,7 +577,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 	}
 	players = playersWithSeason
-	log.Printf("[IPI] 赛季数据过滤: %d -> %d", prevCount, len(players))
+	slog.InfoContext(ctx, "IPI 赛季数据过滤", slog.String("module", "ipi"), slog.Int("before", prevCount), slog.Int("after", len(players)))
 
 	// 排除能力值为 0 的球员（无效或未设定 OVR）
 	prevCount = len(players)
@@ -588,7 +588,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 	}
 	players = playersWithOVR
-	log.Printf("[IPI] OVR 过滤: %d -> %d", prevCount, len(players))
+	slog.InfoContext(ctx, "IPI OVR 过滤", slog.String("module", "ipi"), slog.Int("before", prevCount), slog.Int("after", len(players)))
 
 	// 排除历史价格数据少于 minHistoryDaysForIPI 天的球员
 	withinDays := s.config.HistoryDays
@@ -607,7 +607,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 	}
 	players = playersWithHistory
-	log.Printf("[IPI] 历史价格过滤(>= %d 天): %d -> %d", minHistoryDaysForIPI, prevCount, len(players))
+	slog.InfoContext(ctx, "IPI 历史价格过滤", slog.String("module", "ipi"), slog.Int("min_days", minHistoryDaysForIPI), slog.Int("before", prevCount), slog.Int("after", len(players)))
 	if len(players) == 0 {
 		return []model.IPIResult{}, nil
 	}
@@ -627,7 +627,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("[IPI] 预加载完成: %d 个球员", len(playerIDsToLoad))
+	slog.InfoContext(ctx, "IPI 预加载完成", slog.String("module", "ipi"), slog.Int("player_count", len(playerIDsToLoad)))
 
 	// 排除近期比赛数据 < minRecentGamesForIPI 场的球员（样本太少，近期战力/趋势不可靠）
 	prevCount = len(players)
@@ -639,7 +639,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 	}
 	players = playersWithEnoughGames
-	log.Printf("[IPI] 近期比赛过滤(>= %d 场): %d -> %d", minRecentGamesForIPI, prevCount, len(players))
+	slog.InfoContext(ctx, "IPI 近期比赛过滤", slog.String("module", "ipi"), slog.Int("min_games", minRecentGamesForIPI), slog.Int("before", prevCount), slog.Int("after", len(players)))
 	if len(players) == 0 {
 		return []model.IPIResult{}, nil
 	}
@@ -653,7 +653,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 		}
 		rawResults = append(rawResults, *res)
 	}
-	log.Printf("[IPI] 计算完成: 原始结果=%d, 候选=%d", len(rawResults), len(players))
+	slog.InfoContext(ctx, "IPI 批量计算完成", slog.String("module", "ipi"), slog.Int("raw_results", len(rawResults)), slog.Int("candidates", len(players)))
 
 	// 第二轮：归一化 + 添加可解释性
 	results := s.normalizeAndExplain(rawResults)
@@ -677,7 +677,7 @@ func (s *IPIService) preloadBatchData(ctx context.Context, playerIDs, txPlayerID
 	if err != nil {
 		return nil, fmt.Errorf("preload price history: %w", err)
 	}
-	log.Printf("[IPI] 预加载价格历史: %d 条", len(priceHistory))
+	slog.DebugContext(ctx, "IPI 预加载价格历史", slog.String("module", "ipi"), slog.Int("count", len(priceHistory)))
 	preload.priceHistory = priceHistory
 
 	// 2. 批量获取近 N 场比赛数据（用于 M_growth 上场时间趋势）
@@ -689,7 +689,7 @@ func (s *IPIService) preloadBatchData(ctx context.Context, playerIDs, txPlayerID
 	if err != nil {
 		return nil, fmt.Errorf("preload game stats: %w", err)
 	}
-	log.Printf("[IPI] 预加载比赛数据: %d 条", len(gameStats))
+	slog.DebugContext(ctx, "IPI 预加载比赛数据", slog.String("module", "ipi"), slog.Int("count", len(gameStats)))
 	preload.recentGameStats = gameStats
 
 	// 3. 预加载 OVR 均价 map（用于 V_gap 计算）
@@ -697,7 +697,7 @@ func (s *IPIService) preloadBatchData(ctx context.Context, playerIDs, txPlayerID
 	if err != nil {
 		return nil, fmt.Errorf("preload OVR avg: %w", err)
 	}
-	log.Printf("[IPI] 预加载 OVR 均价: %d 条", len(ovrAvg))
+	slog.DebugContext(ctx, "IPI 预加载 OVR 均价", slog.String("module", "ipi"), slog.Int("count", len(ovrAvg)))
 	preload.ovrAvgPrice = ovrAvg
 
 	// 4. 预加载 OVR 数量 map
@@ -705,7 +705,7 @@ func (s *IPIService) preloadBatchData(ctx context.Context, playerIDs, txPlayerID
 	if err != nil {
 		return nil, fmt.Errorf("preload OVR count: %w", err)
 	}
-	log.Printf("[IPI] 预加载 OVR 数量: %d 条", len(ovrCount))
+	slog.DebugContext(ctx, "IPI 预加载 OVR 数量", slog.String("module", "ipi"), slog.Int("count", len(ovrCount)))
 	preload.ovrCount = ovrCount
 
 	// 5. 全表均价（用于 V_gap 回退）
@@ -713,7 +713,7 @@ func (s *IPIService) preloadBatchData(ctx context.Context, playerIDs, txPlayerID
 	if err != nil {
 		return nil, fmt.Errorf("preload global avg: %w", err)
 	}
-	log.Printf("[IPI] 预加载全表均价: %f", globalAvg)
+	slog.DebugContext(ctx, "IPI 预加载全表均价", slog.String("module", "ipi"), slog.Float64("global_avg", globalAvg))
 	preload.globalAvgPrice = globalAvg
 
 	return preload, nil

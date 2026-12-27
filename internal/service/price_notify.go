@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,8 +30,10 @@ func NewPriceNotifyService(database *db.DB, wc *wechat.Client) *PriceNotifyServi
 
 // RunForPlayerIDs 仅针对给定球员 ID 检查订阅并发送通知（未发送过且达到条件才发，发送后更新 notify_time）
 func (s *PriceNotifyService) RunForPlayerIDs(ctx context.Context, playerIDs []uint) error {
-	// 打印开始发送订阅消息日志
-	log.Printf("[price-notify] 开始发送订阅消息 playerIDs=%v", playerIDs)
+	slog.InfoContext(ctx, "start running player price notify",
+		slog.String("module", "price_notify"),
+		slog.Int("player_count", len(playerIDs)),
+	)
 
 	if len(playerIDs) == 0 {
 		return nil
@@ -135,7 +137,7 @@ func (s *PriceNotifyService) RunForPlayerIDs(ctx context.Context, playerIDs []ui
 	}
 
 	if len(tasks) == 0 {
-		log.Printf("[price-notify] 没有需要发送的订阅消息")
+		slog.InfoContext(ctx, "no player price notifications to send", slog.String("module", "price_notify"))
 		return nil
 	}
 
@@ -151,19 +153,39 @@ func (s *PriceNotifyService) RunForPlayerIDs(ctx context.Context, playerIDs []ui
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			if err := s.wechat.SendPriceNotify(t.openID, t.currentStr, t.costStr, t.remark, t.player); err != nil {
-				log.Printf("[price-notify] send wechat failed own_id=%d uid=%d pid=%d: %v", t.own.ID, t.own.UserID, t.own.PID, err)
+				slog.ErrorContext(ctx, "send player price notify failed",
+					slog.String("module", "price_notify"),
+					slog.Uint64("own_id", uint64(t.own.ID)),
+					slog.Uint64("user_id", uint64(t.own.UserID)),
+					slog.Uint64("player_id", uint64(t.own.PID)),
+					slog.Any("err", err),
+				)
 				return
 			}
 			if err := ownRepo.SetNotifyTime(ctx, t.own.ID, now); err != nil {
-				log.Printf("[price-notify] set notify_time failed own_id=%d: %v", t.own.ID, err)
+				slog.ErrorContext(ctx, "set player notify_time failed",
+					slog.String("module", "price_notify"),
+					slog.Uint64("own_id", uint64(t.own.ID)),
+					slog.Any("err", err),
+				)
 				return
 			}
-			log.Printf("[price-notify] 发送订阅消息成功 own_id=%d uid=%d pid=%d: %s", t.own.ID, t.own.UserID, t.own.PID, t.remark)
+			slog.InfoContext(ctx, "sent player price notify",
+				slog.String("module", "price_notify"),
+				slog.Uint64("own_id", uint64(t.own.ID)),
+				slog.Uint64("user_id", uint64(t.own.UserID)),
+				slog.Uint64("player_id", uint64(t.own.PID)),
+				slog.String("remark", t.remark),
+			)
 			successCount.Add(1)
 		}(task)
 	}
 	wg.Wait()
-	log.Printf("[price-notify] 发送订阅消息完成，成功数量: %d/%d", successCount.Load(), len(tasks))
+	slog.InfoContext(ctx, "player price notify completed",
+		slog.String("module", "price_notify"),
+		slog.Int("success", int(successCount.Load())),
+		slog.Int("total", len(tasks)),
+	)
 
 	return nil
 }
@@ -173,7 +195,10 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 	if len(itemIDs) == 0 {
 		return nil
 	}
-	log.Printf("[price-notify] 开始发送道具订阅消息 itemIDs 数量: %d", len(itemIDs))
+	slog.InfoContext(ctx, "start running item price notify",
+		slog.String("module", "price_notify"),
+		slog.Int("item_count", len(itemIDs)),
+	)
 
 	ownRepo := repositories.NewOwnRepository(s.db.DB)
 	itemRepo := repositories.NewItemRepository(s.db.DB)
@@ -184,7 +209,7 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 		return fmt.Errorf("get active notify owns by item ids: %w", err)
 	}
 	if len(owns) == 0 {
-		log.Printf("[price-notify] 暂无用户订阅道具消息")
+		slog.InfoContext(ctx, "no active item price subscribers", slog.String("module", "price_notify"))
 		return nil
 	}
 
@@ -272,7 +297,7 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 	}
 
 	if len(tasks) == 0 {
-		log.Printf("[price-notify] 没有需要发送的道具订阅消息")
+		slog.InfoContext(ctx, "no item price notifications to send", slog.String("module", "price_notify"))
 		return nil
 	}
 
@@ -288,18 +313,38 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			if err := s.wechat.SendPriceNotifyForItem(t.openID, t.currentStr, t.costStr, t.remark, t.item); err != nil {
-				log.Printf("[price-notify] send item wechat failed own_id=%d uid=%d item_id=%d: %v", t.own.ID, t.own.UserID, t.own.PID, err)
+				slog.ErrorContext(ctx, "send item price notify failed",
+					slog.String("module", "price_notify"),
+					slog.Uint64("own_id", uint64(t.own.ID)),
+					slog.Uint64("user_id", uint64(t.own.UserID)),
+					slog.Uint64("item_id", uint64(t.own.PID)),
+					slog.Any("err", err),
+				)
 				return
 			}
 			if err := ownRepo.SetNotifyTime(ctx, t.own.ID, now); err != nil {
-				log.Printf("[price-notify] set item notify_time failed own_id=%d: %v", t.own.ID, err)
+				slog.ErrorContext(ctx, "set item notify_time failed",
+					slog.String("module", "price_notify"),
+					slog.Uint64("own_id", uint64(t.own.ID)),
+					slog.Any("err", err),
+				)
 				return
 			}
-			log.Printf("[price-notify] 发送道具订阅消息成功 own_id=%d uid=%d item_id=%d: %s", t.own.ID, t.own.UserID, t.own.PID, t.remark)
+			slog.InfoContext(ctx, "sent item price notify",
+				slog.String("module", "price_notify"),
+				slog.Uint64("own_id", uint64(t.own.ID)),
+				slog.Uint64("user_id", uint64(t.own.UserID)),
+				slog.Uint64("item_id", uint64(t.own.PID)),
+				slog.String("remark", t.remark),
+			)
 			successCount.Add(1)
 		}(task)
 	}
 	wg.Wait()
-	log.Printf("[price-notify] 道具订阅消息发送完成，成功数量: %d/%d", successCount.Load(), len(tasks))
+	slog.InfoContext(ctx, "item price notify completed",
+		slog.String("module", "price_notify"),
+		slog.Int("success", int(successCount.Load())),
+		slog.Int("total", len(tasks)),
+	)
 	return nil
 }

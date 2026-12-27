@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -34,7 +35,11 @@ func (a *API) Items() http.HandlerFunc {
 
 		items, err := a.itemsService.ListItemsWithOwned(ctx, opts, userID)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "list items failed",
+				slog.String("module", "items"),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询道具列表失败，请稍后重试"}
 		}
 
 		return api.ItemsRes{Items: items}, nil
@@ -74,7 +79,13 @@ func (a *API) ItemHistory() http.HandlerFunc {
 
 		itemInfo, history, err := a.itemsService.GetItemHistoryWithOwned(ctx, uint(itemID), mode, limit, userID)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get item history failed",
+				slog.String("module", "items"),
+				slog.Uint64("item_id", itemID),
+				slog.String("mode", mode),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询道具历史价格失败，请稍后重试"}
 		}
 
 		return api.ItemHistoryRes{ItemInfo: *itemInfo, History: history}, nil

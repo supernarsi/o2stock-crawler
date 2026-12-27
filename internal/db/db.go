@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 var (
@@ -24,13 +23,8 @@ type DB struct {
 
 // Open opens a new DB connection pool.
 func Open(cfg *Config) (*DB, error) {
-	logLevel := logger.Silent
-	if cfg.Debug || isDev() {
-		logLevel = logger.Info
-	}
-
 	db, err := gorm.Open(mysql.Open(cfg.DSN()), &gorm.Config{
-		Logger: logger.Default.LogMode(logLevel),
+		Logger: newSlogGormLogger(cfg.Debug || isDev()),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)

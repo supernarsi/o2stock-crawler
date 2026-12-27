@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -37,7 +37,7 @@ func (a *API) IPIRank() http.HandlerFunc {
 
 		calculatedAt, ok, err := a.ipiRepo.GetLatestCalculatedAt(ctx)
 		if err != nil {
-			log.Printf("IPIRank GetLatestCalculatedAt failed: %v", err)
+			slog.ErrorContext(ctx, "ipi rank get latest calculated_at failed", slog.String("module", "ipi"), slog.Any("err", err))
 			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		if !ok {
@@ -59,7 +59,7 @@ func (a *API) IPIRank() http.HandlerFunc {
 			CalculatedAt: calculatedAt,
 		})
 		if err != nil {
-			log.Printf("IPIRank ListLatest failed: %v", err)
+			slog.ErrorContext(ctx, "ipi rank list latest failed", slog.String("module", "ipi"), slog.Any("err", err))
 			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
@@ -75,7 +75,7 @@ func (a *API) IPIRank() http.HandlerFunc {
 			}
 			playersWithOwned, err := a.playersService.GetPlayersWithOwnedByIDs(ctx, playerIDs, userID)
 			if err != nil {
-				log.Printf("IPI GetPlayersWithOwnedByIDs failed: %v", err)
+				slog.ErrorContext(ctx, "ipi get players with owned failed", slog.String("module", "ipi"), slog.Any("err", err))
 				return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 			}
 			for i := range list {
@@ -112,7 +112,11 @@ func (a *API) IPIPlayer() http.HandlerFunc {
 
 		row, err := a.ipiRepo.GetByPlayerIDLatest(ctx, pid)
 		if err != nil {
-			log.Printf("IPIPlayer GetByPlayerIDLatest failed: %v", err)
+			slog.ErrorContext(ctx, "ipi get by player_id latest failed",
+				slog.String("module", "ipi"),
+				slog.Uint64("player_id", uint64(pid)),
+				slog.Any("err", err),
+			)
 			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		if row == nil {

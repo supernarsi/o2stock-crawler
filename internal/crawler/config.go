@@ -20,23 +20,19 @@ type Config struct {
 // Required:
 //   - OL2_OPENID
 //   - OL2_ACCESS_TOKEN
-//   - OL2_SIGN
 //
 // Optional:
-//   - OL2_NONSE_STR (default "VKE5z")
+//   - OL2_SIGN (client 每次请求会动态计算签名，此处仅保留兼容)
+//   - OL2_NONSE_STR
 //   - OL2_BASE_URL
+//   - OL2_ITEM_LIST_URL
 func LoadConfigFromEnv() (*Config, error) {
 	openID := os.Getenv("OL2_OPENID")
 	accessToken := os.Getenv("OL2_ACCESS_TOKEN")
 	sign := os.Getenv("OL2_SIGN")
 
-	if openID == "" || accessToken == "" || sign == "" {
-		return nil, errors.New("missing OL2_OPENID or OL2_ACCESS_TOKEN or OL2_SIGN")
-	}
-
-	loginChannel := os.Getenv("OL2_LOGIN_CHANNEL")
-	if loginChannel == "" {
-		loginChannel = "qq"
+	if openID == "" || accessToken == "" {
+		return nil, errors.New("missing OL2_OPENID or OL2_ACCESS_TOKEN")
 	}
 
 	nonseStr := os.Getenv("OL2_NONSE_STR")

@@ -3,11 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/entity"
-	"log"
 	"time"
 )
 
@@ -33,7 +33,10 @@ func NewLineupAPIService(database *db.DB) *LineupAPIService {
 
 // GetNBALineups 获取 NBA 推荐阵容列表（包含今日及历史）
 func (s *LineupAPIService) GetNBALineups(ctx context.Context, queryDate string, userID uint) (*api.NBALineupsRes, error) {
-	log.Printf("[lineup-api] getting lineups for date: %s", queryDate)
+	slog.DebugContext(ctx, "getting nba lineups",
+		slog.String("module", "lineup_api"),
+		slog.String("date", queryDate),
+	)
 	todayStr := time.Now().Format("2006-01-02")
 
 	var latestDate string

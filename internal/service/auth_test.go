@@ -101,6 +101,28 @@ func TestRefreshToken(t *testing.T) {
 	if _, err := svc.VerifyToken(refreshedToken); err != nil {
 		t.Fatalf("VerifyToken failed for refreshed token: %v", err)
 	}
+
+	// 3. 测试超出宽限期的过期 Token 刷新失败
+	tooOldClaims := UserClaims{
+		UserID: userID,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-(TokenGracePeriod + time.Hour))),
+			Issuer:    "o2stock-api",
+		},
+	}
+	tooOldToken, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, tooOldClaims).SignedString([]byte(cfg.JWTSecret))
+	if _, _, err := svc.RefreshToken(tooOldToken); err == nil {
+		t.Error("expected RefreshToken to fail beyond grace period")
+	}
+
+	// 4. 测试缺失 ExpiresAt 的 Token 不会 panic 且返回错误
+	noExpClaims := UserClaims{
+		UserID: userID,
+	}
+	noExpToken, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, noExpClaims).SignedString([]byte(cfg.JWTSecret))
+	if _, _, err := svc.RefreshToken(noExpToken); err == nil {
+		t.Error("expected RefreshToken to fail when ExpiresAt is nil")
+	}
 }
 
 func TestIsTokenNearExpiry(t *testing.T) {

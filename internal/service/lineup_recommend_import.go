@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -73,8 +73,11 @@ func (s *LineupRecommendService) ImportGameData(ctx context.Context, dataDir str
 	if err != nil {
 		return fmt.Errorf("解析 %s 失败: %w", todayNBATotalPrepareFileName, err)
 	}
-	log.Printf("加载比赛数据: %d 场比赛", len(matches))
-	log.Printf("加载球员工资: %d 名球员", len(playerSalaries))
+	slog.InfoContext(ctx, "加载导入数据",
+		slog.String("module", "lineup_import"),
+		slog.Int("matches", len(matches)),
+		slog.Int("player_salaries", len(playerSalaries)),
+	)
 
 	// 构建 teamId -> match 映射，并校验仅包含单日数据
 	teamToMatch := make(map[string]*MatchData)
@@ -95,7 +98,7 @@ func (s *LineupRecommendService) ImportGameData(ctx context.Context, dataDir str
 	if gameDate == "" {
 		return fmt.Errorf("无法确定比赛日期")
 	}
-	log.Printf("比赛日期: %s", gameDate)
+	slog.InfoContext(ctx, "导入目标比赛日期", slog.String("module", "lineup_import"), slog.String("game_date", gameDate))
 
 	// 构建候选球员，按 nba_player_id 去重
 	playerMap := make(map[uint]entity.NBAGamePlayer)
@@ -104,35 +107,35 @@ func (s *LineupRecommendService) ImportGameData(ctx context.Context, dataDir str
 	for _, ps := range playerSalaries {
 		match, ok := teamToMatch[ps.ITeamId]
 		if !ok {
-			log.Printf("警告: 球员 %s (team %s) 未找到对应比赛", ps.SPlayerName, ps.ITeamId)
+			slog.WarnContext(ctx, "球员未找到对应比赛", slog.String("module", "lineup_import"), slog.String("player", ps.SPlayerName), slog.String("team_id", ps.ITeamId))
 			continue
 		}
 
 		nbaPlayerID, err := strconv.ParseUint(strings.TrimSpace(ps.IPlayerId), 10, 32)
 		if err != nil || nbaPlayerID == 0 {
 			invalidCount++
-			log.Printf("警告: 跳过非法 iPlayerId=%q (name=%s)", ps.IPlayerId, ps.SPlayerName)
+			slog.WarnContext(ctx, "跳过非法 iPlayerId", slog.String("module", "lineup_import"), slog.String("value", ps.IPlayerId), slog.String("player", ps.SPlayerName))
 			continue
 		}
 
 		salary, err := strconv.ParseUint(strings.TrimSpace(ps.ISalary), 10, 32)
 		if err != nil {
 			invalidCount++
-			log.Printf("警告: 跳过非法 iSalary=%q (name=%s)", ps.ISalary, ps.SPlayerName)
+			slog.WarnContext(ctx, "跳过非法 iSalary", slog.String("module", "lineup_import"), slog.String("value", ps.ISalary), slog.String("player", ps.SPlayerName))
 			continue
 		}
 
 		combatPower, err := strconv.ParseFloat(strings.TrimSpace(ps.FCombatPower), 64)
 		if err != nil {
 			invalidCount++
-			log.Printf("警告: 跳过非法 fCombatPower=%q (name=%s)", ps.FCombatPower, ps.SPlayerName)
+			slog.WarnContext(ctx, "跳过非法 fCombatPower", slog.String("module", "lineup_import"), slog.String("value", ps.FCombatPower), slog.String("player", ps.SPlayerName))
 			continue
 		}
 
 		position, err := strconv.ParseUint(strings.TrimSpace(ps.IPosition), 10, 8)
 		if err != nil {
 			invalidCount++
-			log.Printf("警告: 跳过非法 iPosition=%q (name=%s)", ps.IPosition, ps.SPlayerName)
+			slog.WarnContext(ctx, "跳过非法 iPosition", slog.String("module", "lineup_import"), slog.String("value", ps.IPosition), slog.String("player", ps.SPlayerName))
 			continue
 		}
 
@@ -173,7 +176,12 @@ func (s *LineupRecommendService) ImportGameData(ctx context.Context, dataDir str
 		return fmt.Errorf("同步 nba_player_salary 失败: %w", err)
 	}
 
-	log.Printf("成功导入 %d 名球员到 nba_game_player 表 (日期: %s, 非法记录: %d)", len(players), gameDate, invalidCount)
+	slog.InfoContext(ctx, "导入 nba_game_player 完成",
+		slog.String("module", "lineup_import"),
+		slog.String("game_date", gameDate),
+		slog.Int("imported", len(players)),
+		slog.Int("invalid", invalidCount),
+	)
 	return nil
 }
 

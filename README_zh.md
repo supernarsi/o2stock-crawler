@@ -1,256 +1,125 @@
-## O2Stock-Crawler
+# O2Stock-Crawler
 
-一个使用 Golang 实现的 NBA2K Online2 球员价格抓取与入库工具。
+一个使用 Go 1.25 实现的 NBA2K Online2 球员与道具价格抓取、IPI 投资潜力评分、NBA 今日推荐阵容计算与 HTTP API 服务。
 
-### 功能概述
+## 功能与组件概览
 
-- **定时/一次性调用**：请求官方接口获取收藏列表中的球员价格数据。
-- **JSON 解析与模型映射**：解析接口返回的 `rosterList` 数据。
-- **MySQL 持久化**：
-  - 更新/插入当前球员价格到 `players` 表。
-  - 将每次抓取的价格快照写入 `p_p_history` 历史表。
+项目采用分层架构（`Controller -> Service -> Repository`），`cmd/` 下包含 6 个独立可执行程序：
 
-### 项目架构
+| 组件 | 路径 | 用途 |
+| --- | --- | --- |
+| `o2stock-api` | `cmd/o2stock-api` | 常驻 HTTP API 服务（球员/道具行情、持仓与收藏、IPI 排行、NBA 阵容推荐与订阅） |
+| `o2stock-crawler-ol2` | `cmd/o2stock-crawler-ol2` | OL2 球员与道具价格抓取、涨跌幅/战力同步及微信回本/盈利订阅通知 |
+| `o2stock-crawler-tx` | `cmd/o2stock-crawler-tx` | 腾讯体育 NBA 每日比赛统计、赛季场均与球员年龄同步 |
+| `o2stock-player-ipi` | `cmd/o2stock-player-ipi` | IPI 球员投资潜力指数批量计算与持久化 |
+| `o2stock-player-extra` | `cmd/o2stock-player-extra` | 球员扩展属性、徽章同步及 `detail_json` 导入 |
+| `nba-lineup` | `cmd/nba-lineup` | NBA 官方赛程拉取、伤病报告抓取、AI 推荐阵容求解、历史回测与每日订阅推送 |
 
-本项目采用清晰的分层架构（Clean Architecture / DDD 模式）：
+## 项目结构
 
-- **`internal/entity/`**: 领域实体模型，对应 MySQL 表结构（GORM）。
-- **`internal/dto/`**: 数据传输对象，用于 API 响应和请求的 JSON 序列化。
-- **`internal/db/repositories/`**: 数据访问层（Repository），负责纯粹的 CURD 操作。
-- **`internal/service/`**: 业务逻辑层（Service），处理复杂的业务流程及 Entity 与 DTO 的转换。
-- **`internal/controller/`**: 接口层，负责处理 HTTP 请求、鉴权及响应分发。
-- **`api/`**: 接口定义与公共契约。
-
-### 环境变量配置
-
-程序通过环境变量读取接口和数据库配置。你可以在本地创建一个 `.env` 文件，然后使用 `github.com/joho/godotenv` 在本地开发时自动加载。
-
-#### OL2 接口配置
-
-- **OL2_OPENID**：接口中使用的 `openid`。
-- **OL2_ACCESS_TOKEN**：接口中使用的 `access_token`。
-- **OL2_SIGN**：接口中使用的 `sign`。
-- **OL2_NONSE_STR**：`nonseStr`。
-- **OL2_BASE_URL**：接口 URL，详见 .env 配置文件。
-
-示例（请根据自己的实际账号信息修改）：
-
-```env
-OL2_OPENID=
-OL2_ACCESS_TOKEN=
-OL2_SIGN=
-OL2_NONSE_STR=
-OL2_BASE_URL=https://nba2k2app.com/
+```text
+cmd/                        # 6 个可执行程序入口
+internal/
+  config/                   # 统一运行时 .env 加载、IPI 与微信配置
+  consts/                   # 业务常量定义
+  controller/               # HTTP 控制器、参数校验与鉴权中间件
+  crawler/                  # OL2 / 腾讯 NBA / NBA 官方赛程 / ESPN 伤病客户端
+  db/                       # MySQL 连接池、GORM slog 日志适配器与 repositories/
+  dto/                      # 接口传输对象
+  entity/                   # GORM 实体模型
+  logger/                   # 基于 log/slog 的统一日志模块（原生对接 Linux journald/journalctl）
+  middleware/               # Recovery / RequestID / Client / CORS / Logging / Signature / Router
+  model/                    # IPI 等计算模型结构
+  service/                  # 核心业务逻辑层
+  utils/                    # 公共工具函数
+  version/                  # 构建版本元信息（由 -ldflags 注入）
+  wechat/                   # 微信小程序登录与订阅消息客户端
+api/                        # API 请求/响应契约
+deploy/                     # 服务器构建、版本化发版、回滚脚本与 systemd 配置
 ```
 
-#### 数据库配置
+## 快速开始（本地开发）
 
-通过环境变量覆盖：
+### 环境要求
 
-```env
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=root
-DB_PASS=
-DB_NAME=
+- Go 1.25.0+
+- MySQL 8.0+
+
+### 1. 准备配置
+
+```bash
+cp .env.example .env
+# 按需填写数据库连接、OL2 接口、微信与密钥配置
 ```
 
-### 安装依赖
-
-在项目根目录执行：
+### 2. 安装依赖并运行
 
 ```bash
 go mod tidy
-```
 
-### 运行方式
-
-程序入口在 `cmd/o2stock-crawler/main.go`。
-
-- **一次性抓取并入库**：
-
-```bash
-go run ./cmd/o2stock-crawler
-# 或
-go run ./cmd/o2stock-crawler run-once
-```
-
-- **循环定时抓取**（例如每 1 小时抓取一次）：
-
-```bash
-go run ./cmd/o2stock-crawler loop 1h
-```
-
-间隔参数使用 Go 的 duration 语法，例如 `30m`、`2h`、`90m` 等；若不填则默认 60 分钟。
-
-## API 服务
-
-项目还提供了一个 HTTP API 服务，用于查询球员数据和用户买卖记录。
-
-### 启动 API 服务
-
-```bash
+# 启动 API 服务（默认监听 API_ADDR，默认 :8080）
 go run ./cmd/o2stock-api
+
+# 抓取 OL2 球员与道具数据（一次性 / 仅道具 / 循环模式）
+go run ./cmd/o2stock-crawler-ol2 run-once
+go run ./cmd/o2stock-crawler-ol2 item
+go run ./cmd/o2stock-crawler-ol2 loop 1h
+
+# 抓取腾讯 NBA 数据
+go run ./cmd/o2stock-crawler-tx tx-nba
+
+# 批量计算 IPI
+go run ./cmd/o2stock-player-ipi
+
+# NBA 推荐阵容 / 回测 / 推送
+go run ./cmd/nba-lineup recommend
+go run ./cmd/nba-lineup backtest 2026-03-04
+go run ./cmd/nba-lineup notify
+
+# 球员扩展信息与徽章同步
+go run ./cmd/o2stock-player-extra sync
 ```
 
-默认监听 `:8080`，可通过环境变量 `API_ADDR` 修改。
-
-### 运行测试
-
-项目包含单元测试，运行方式：
+### 3. 测试与静态检查
 
 ```bash
-# 运行所有测试
-go test ./...
-
-# 运行特定包的测试
-go test ./internal/db/...
-
-# 跳过需要数据库的测试（短模式）
+gofmt -w .
+go vet ./...
 go test -short ./...
 ```
 
-**注意：** 数据库相关的测试需要配置真实的数据库连接。测试会自动跳过如果无法连接数据库。
+## 日志系统（`journalctl`）
 
-## 构建与部署
+全仓统一使用标准库 `log/slog` + `internal/logger`：
+- **Linux 生产环境**：默认直写 `/run/systemd/journal/socket`，自动携带 `PRIORITY`（支持 `-p err` / `-p warning`）、`SYSLOG_IDENTIFIER`（各程序名）、`REQUEST_ID`、`MODULE` 等结构化字段；无论是 systemd 服务还是 crontab 定时任务均可通过 `journalctl` 统一检索。
+- **本地开发（macOS / TTY）**：自动输出可读的终端结构化日志（支持 `LOG_LEVEL`、`LOG_SINK=auto|journald|stdout`、`LOG_FORMAT=text|json`）。
 
-项目提供了 `build.sh` 脚本用于快速构建，并支持将配置文件打包进二进制文件，方便部署。同时提供了 Systemd 服务配置文件，支持在 Linux (如 CentOS) 系统上以服务方式常驻运行。
+常用查询示例：
 
-### 1. build.sh 脚本使用说明
-
-**脚本功能概述**
-`build.sh` 是一个自动化构建脚本，它会读取当前目录下的 `.env` 文件内容，并通过 Go 的 `-ldflags` 将其注入到二进制文件中。这样编译出来的程序在运行时如果没有找到外部 `.env` 文件，会自动使用编译时注入的配置，实现"零配置"部署。
-
-**运行环境要求**
-- 操作系统：Linux / macOS
-- 依赖软件：Go 1.18+
-- 依赖文件：项目根目录下需存在 `.env` 配置文件（用于注入默认配置）
-
-**执行步骤**
-
-1.  **权限设置**
-    ```bash
-    chmod +x build.sh
-    ```
-
-2.  **标准构建命令**
-    - 构建爬虫程序 (Crawler)：
-      ```bash
-      ./build.sh
-      ```
-      默认生成 `o2stock-crawler` 可执行文件。
-
-    - 构建 API 服务 (API)：
-      ```bash
-      ./build.sh o2stock-api o2stock-api
-      ```
-      生成 `o2stock-api` 可执行文件。
-
-3.  **可选参数说明**
-    脚本用法：`./build.sh [output_name] [target_cmd]`
-    - `output_name`: (可选) 输出的二进制文件名，默认为 `o2stock-crawler`。
-    - `target_cmd`: (可选) `cmd/` 目录下的目标程序目录名，默认为 `o2stock-crawler`。若要构建 API，请填 `o2stock-api`。
-
-**预期输出**
-执行成功后，当前目录下会生成指定名称的可执行文件（如 `o2stock-api`），且文件大小通常比未注入配置的版本略大（包含了 `.env` 内容）。
-
-### 2. Systemd 服务管理配置
-
-对于 CentOS 等使用 Systemd 的 Linux 发行版，推荐使用 Systemd 管理 `o2stock-api` 服务。
-
-**服务安装**
-
-1.  **修改配置文件**
-    根据实际部署路径，修改项目根目录下的 `o2stock-api.service` 文件：
-    - `WorkingDirectory`: 修改为程序所在的实际目录（如 `/opt/o2stock`）。
-    - `ExecStart`: 修改为可执行文件的绝对路径（如 `/opt/o2stock/o2stock-api`）。
-    - `User`: 建议修改为非 root 用户（可选）。
-
-2.  **复制文件**
-    将修改好的 unit 文件复制到系统服务目录：
-    ```bash
-    sudo cp o2stock-api.service /etc/systemd/system/
-    ```
-
-3.  **重载配置**
-    ```bash
-    sudo systemctl daemon-reload
-    ```
-
-**常用命令**
-
-- **启动服务**
-  ```bash
-  sudo systemctl start o2stock-api
-  ```
-
-- **设置开机自启**
-  ```bash
-  sudo systemctl enable o2stock-api
-  ```
-
-- **查看状态**
-  ```bash
-  sudo systemctl status o2stock-api
-  ```
-
-- **停止服务**
-  ```bash
-  sudo systemctl stop o2stock-api
-  ```
-
-- **重启服务**
-  ```bash
-  sudo systemctl restart o2stock-api
-  ```
-
-**日志查看**
-服务日志默认输出到系统日志，可以通过 `journalctl` 查看：
 ```bash
-# 查看实时日志
 journalctl -u o2stock-api -f
-
-# 查看最近 100 行日志
-journalctl -u o2stock-api -n 100
+journalctl -t o2stock-crawler-ol2 --since today
+journalctl -t o2stock-api -t o2stock-crawler-ol2 -p err --since today
 ```
 
-**配置文件位置**
-- **Systemd Unit 文件**：`/etc/systemd/system/o2stock-api.service`
-- **程序配置文件**：通常位于程序运行目录下的 `.env` 文件（如果有），或者直接使用编译进二进制的内置配置。
+## 构建与生产发版
 
-### 3. 注意事项
+生产服务器固定部署在 `/app/o2stock/`，运行时配置独立存放在 `/app/o2stock/.env`，历史版本存放在 `/app/o2stock/release/` 并通过 `/app/o2stock/current` 原子切换（带健康检查与失败自动回滚）。
 
-**权限要求**
-- 执行构建脚本需要当前用户对项目目录有写权限。
-- 管理 Systemd 服务（start, stop, enable, cp 到 /etc/systemd/system）通常需要 `root` 权限或 `sudo` 权限。
+```bash
+# 本地构建全部组件至 ./dist（不内嵌 .env）
+./deploy/build.sh
 
-**常见问题**
-- **构建失败**：请检查 Go 环境是否安装正确，以及 `go mod tidy` 是否已执行。
-- **服务无法启动**：
-  - 检查 `WorkingDirectory` 和 `ExecStart` 路径是否正确。
-  - 检查二进制文件是否有执行权限 (`chmod +x o2stock-api`)。
-  - 通过 `journalctl -u o2stock-api -xe` 查看详细报错信息。
-- **配置未生效**：程序优先读取运行目录下的 `.env` 文件，如果不存在才会使用编译注入的配置。请确认配置文件的加载优先级。
+# 服务器一键发版（拉取代码 -> 构建到 release/<ver> -> 原子切换 -> 重启 API 并探活）
+sudo ./deploy/deploy.sh -f
 
-**版本兼容性**
-- **操作系统**：CentOS 7+, Ubuntu 16.04+, Debian 8+ 等支持 Systemd 的 Linux 发行版。
-- **Go 版本**：建议使用 Go 1.18 及以上版本进行编译。
+# 查看历史版本 / 一键回滚
+./deploy/rollback.sh --list
+sudo ./deploy/rollback.sh
+```
 
-### 后续可扩展点
-
-- 使用 cron（如 crontab 或系统级定时任务）调用 `run-once`。
-- 增加更多字段入库，例如 `grade`、`popularity` 等。
-- 增加日志输出到文件以及 Prometheus 监控等。
-- 添加用户认证中间件，从 token 中获取 user_id。
-- 添加更多的数据统计和分析接口。
-
+完整首次迁移、systemd 安装、crontab 示例与运维注意事项请见 [deploy/README.md](deploy/README.md)。
 
 ## Maintainer
 
-This project is actively maintained by @supernarsi.
-
-## Roadmap
-
-- Improve data reliability
-- Add automated data validation
-- Improve developer documentation
+Maintained by @supernarsi.

@@ -1,7 +1,8 @@
 package middleware
 
 import (
-	"log"
+	"log/slog"
+	"net"
 	"net/http"
 	"time"
 )
@@ -29,11 +30,39 @@ func Logging(next http.HandlerFunc) http.HandlerFunc {
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		next(rec, r)
 		dur := time.Since(start)
-		// 记录请求url，且包含query参数
-		reqUrl := r.URL.Path
+
+		reqURL := r.URL.Path
 		if r.URL.RawQuery != "" {
-			reqUrl += "?" + r.URL.RawQuery
+			reqURL += "?" + r.URL.RawQuery
 		}
-		log.Printf("%s %s %d %d %s", r.Method, reqUrl, rec.status, rec.bytes, dur)
+
+		attrs := []slog.Attr{
+			slog.String("module", "http"),
+			slog.String("method", r.Method),
+			slog.String("path", reqURL),
+			slog.Int("status", rec.status),
+			slog.Int("bytes", rec.bytes),
+			slog.Int64("duration_ms", dur.Milliseconds()),
+		}
+		if client := MustGetClient(r.Context()); client != nil {
+			if len(client.IP) > 0 {
+				attrs = append(attrs, slog.String("client_ip", net.IP(client.IP).String()))
+			}
+			if client.OS != 0 {
+				attrs = append(attrs, slog.Int("client_os", client.OS))
+			}
+			if client.AppVersion != "" {
+				attrs = append(attrs, slog.String("app_version", client.AppVersion))
+			}
+		}
+
+		level := slog.LevelInfo
+		switch {
+		case rec.status >= http.StatusInternalServerError:
+			level = slog.LevelError
+		case rec.status >= http.StatusBadRequest:
+			level = slog.LevelWarn
+		}
+		slog.LogAttrs(r.Context(), level, "http request", attrs...)
 	}
 }

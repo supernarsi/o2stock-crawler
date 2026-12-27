@@ -123,5 +123,3 @@ func (c *NBAScheduleClient) GetGamesByDate(
 
 	return matchedGames, nil
 }
-
-

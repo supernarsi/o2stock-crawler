@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -43,12 +43,22 @@ func (a *API) PlayerIn() http.HandlerFunc {
 		// 调用服务层
 		err = a.userPlayerService.PlayerIn(ctx, userID, req.PlayerID, req.Num, req.Cost, dt, notifyType)
 		if err != nil {
-			// 处理业务错误
 			if strings.Contains(err.Error(), "already owned") || strings.Contains(err.Error(), "already owned more than 2") {
-				log.Printf("PlayerIn failed: %v", err)
+				slog.WarnContext(ctx, "player in rejected",
+					slog.String("module", "user_player"),
+					slog.Uint64("user_id", uint64(userID)),
+					slog.Uint64("player_id", uint64(req.PlayerID)),
+					slog.Any("err", err),
+				)
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "已拥有该球员"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "player in failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("player_id", uint64(req.PlayerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
 		return nil, nil
@@ -81,11 +91,16 @@ func (a *API) UserUnFavPlayer() http.HandlerFunc {
 		// 调用服务层
 		err := a.userPlayerService.UnFavPlayer(ctx, userID, playerID)
 		if err != nil {
-			// 处理业务错误
 			if strings.Contains(err.Error(), "player not in fav list") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未收藏该球员"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "unfav player failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("player_id", uint64(playerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
 		return nil, nil
@@ -120,11 +135,16 @@ func (a *API) PlayerOut() http.HandlerFunc {
 		// 调用服务层
 		err = a.userPlayerService.PlayerOut(ctx, userID, req.PlayerID, req.Cost, dt)
 		if err != nil {
-			// 处理业务错误
 			if strings.Contains(err.Error(), "not own this player yet") {
-				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: err.Error()}
+				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未持有该球员"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "player out failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("player_id", uint64(req.PlayerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
 		return nil, nil
@@ -179,11 +199,16 @@ func (a *API) PlayerOwnEdit() http.HandlerFunc {
 		// 查询记录是否存在
 		record, err := a.userPlayerService.GetPlayerOwn(ctx, userID, req.RecordId)
 		if err != nil {
-			log.Printf("PlayerOwnEdit GetPlayerOwn failed: %v", err)
+			slog.ErrorContext(ctx, "get player own failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("record_id", uint64(req.RecordId)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "记录未找到"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		if record == nil {
 			return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "record not found"}
@@ -192,11 +217,16 @@ func (a *API) PlayerOwnEdit() http.HandlerFunc {
 		// 调用服务层
 		err = a.userPlayerService.EditPlayerOwn(ctx, userID, req.RecordId, req.PriceIn, req.PriceOut, req.Num, &dtInTime, dtOut)
 		if err != nil {
-			log.Printf("PlayerOwnEdit failed: %v", err)
+			slog.ErrorContext(ctx, "edit player own failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("record_id", uint64(req.RecordId)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "记录未找到"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -224,11 +254,16 @@ func (a *API) PlayerOwnDel() http.HandlerFunc {
 		// 调用服务层
 		err := a.userPlayerService.DeletePlayerOwn(ctx, userID, req.RecordId)
 		if err != nil {
-			log.Printf("PlayerOwnDel failed: %v", err)
+			slog.ErrorContext(ctx, "delete player own failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("record_id", uint64(req.RecordId)),
+				slog.Any("err", err),
+			)
 			if strings.Contains(err.Error(), "not found") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "记录未找到"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
 		return nil, nil
@@ -246,8 +281,12 @@ func (a *API) UserPlayers() http.HandlerFunc {
 
 		rosters, err := a.userPlayerService.GetUserPlayers(ctx, userID)
 		if err != nil {
-			log.Printf("UserPlayers failed: %v", err)
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "get user players failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询持有球员失败，请稍后重试"}
 		}
 
 		return api.UserPlayersRes{Rosters: rosters}, nil
@@ -265,8 +304,12 @@ func (a *API) UserFavList() http.HandlerFunc {
 
 		players, err := a.userPlayerService.GetUserFavPlayers(ctx, userID)
 		if err != nil {
-			log.Printf("UserFavList failed: %v", err)
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "get user fav players failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询收藏球员失败，请稍后重试"}
 		}
 
 		return api.PlayersWithOwnedRes{Players: players}, nil
@@ -295,11 +338,19 @@ func (a *API) UserFavPlayer() http.HandlerFunc {
 		// 调用服务层
 		err := a.userPlayerService.FavPlayer(ctx, userID, req.PlayerID)
 		if err != nil {
-			// 处理业务错误
-			if strings.Contains(err.Error(), "already fav this player") || strings.Contains(err.Error(), "fav limit exceeded") {
+			if strings.Contains(err.Error(), "already fav this player") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "已收藏该球员"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			if strings.Contains(err.Error(), "fav limit exceeded") {
+				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "收藏上限已达"}
+			}
+			slog.ErrorContext(ctx, "fav player failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("player_id", uint64(req.PlayerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 
 		return nil, nil
@@ -331,7 +382,13 @@ func (a *API) PlayerPriceNotify() http.HandlerFunc {
 			if strings.Contains(err.Error(), "未找到可修改的持仓记录") {
 				return nil, &middleware.APIError{Status: http.StatusOK, Code: -1, Msg: "未找到可修改的持仓记录"}
 			}
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "set player notify failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Uint64("player_id", uint64(req.PlayerID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "操作失败，请稍后重试"}
 		}
 		return nil, nil
 	})
@@ -348,8 +405,12 @@ func (a *API) UserUnifiedOwnGoods() http.HandlerFunc {
 
 		goods, err := a.userPlayerService.GetUnifiedOwnGoods(ctx, userID)
 		if err != nil {
-			log.Printf("GetUnifiedOwnGoods failed: %v", err)
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "通用错误消息"}
+			slog.ErrorContext(ctx, "get unified own goods failed",
+				slog.String("module", "user_player"),
+				slog.Uint64("user_id", uint64(userID)),
+				slog.Any("err", err),
+			)
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询持仓列表失败，请稍后重试"}
 		}
 		return struct {
 			Goods []dto.UnifiedOwnGoods `json:"goods"`

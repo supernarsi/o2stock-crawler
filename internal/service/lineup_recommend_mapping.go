@@ -6,7 +6,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -69,7 +69,7 @@ func (s *LineupRecommendService) buildRecommendTxPlayerIDMap(
 	for teamID, teamPlayers := range missingByTeam {
 		resp, err := s.txNBAClient.GetTeamLineup(ctx, teamID)
 		if err != nil {
-			log.Printf("获取腾讯球队阵容失败: team_id=%s err=%v", teamID, err)
+			slog.WarnContext(ctx, "获取腾讯球队阵容失败", slog.String("module", "lineup_mapping"), slog.String("team_id", teamID), slog.Any("err", err))
 			continue
 		}
 		if resp == nil || len(resp.Data.LineUp.Players) == 0 {

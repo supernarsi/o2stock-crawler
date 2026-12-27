@@ -2,18 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"log"
-	"net/http"
-	"strings"
+	"log/slog"
 	"time"
 
+	"o2stock-crawler/internal/config"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/entity"
+	"o2stock-crawler/internal/wechat"
 
 	"github.com/golang-jwt/jwt/v5"
-	jsoniter "github.com/json-iterator/go"
 	"gorm.io/gorm"
 )
 
@@ -27,6 +27,7 @@ type AuthService struct {
 	db       *db.DB
 	dbConfig *db.Config
 	userRepo *repositories.UserRepository
+	wxClient *wechat.Client
 }
 
 // WechatLoginUserInfo 微信登录用户信息
@@ -39,13 +40,7 @@ type WechatLoginUserInfo struct {
 }
 
 // WechatLoginResponse 微信登录接口响应
-type WechatLoginResponse struct {
-	OpenID     string `json:"openid"`
-	SessionKey string `json:"session_key"`
-	UnionID    string `json:"unionid"`
-	ErrCode    int    `json:"errcode"`
-	ErrMsg     string `json:"errmsg"`
-}
+type WechatLoginResponse = wechat.Code2SessionResp
 
 // UserClaims 自定义 JWT Claims
 type UserClaims struct {
@@ -54,10 +49,22 @@ type UserClaims struct {
 }
 
 func NewAuthService(database *db.DB, dbConfig *db.Config) *AuthService {
+	var userRepo *repositories.UserRepository
+	if database != nil {
+		userRepo = repositories.NewUserRepository(database.DB)
+	}
+	var wxClient *wechat.Client
+	if dbConfig != nil {
+		wxClient = wechat.NewClient(config.WechatConfig{
+			AppID:     dbConfig.WxAppID,
+			AppSecret: dbConfig.WxAppSecret,
+		})
+	}
 	return &AuthService{
 		db:       database,
 		dbConfig: dbConfig,
-		userRepo: repositories.NewUserRepository(database.DB),
+		userRepo: userRepo,
+		wxClient: wxClient,
 	}
 }
 
@@ -69,7 +76,7 @@ func (s *AuthService) LoginWithWechat(ctx context.Context, info WechatLoginUserI
 	}
 
 	user, err := s.userRepo.GetByOpenID(ctx, wxResp.OpenID)
-	if err != nil && err != gorm.ErrRecordNotFound {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, "", err
 	}
 
@@ -82,7 +89,7 @@ func (s *AuthService) LoginWithWechat(ctx context.Context, info WechatLoginUserI
 			Nick:         info.Nick,
 			Avatar:       info.Avatar,
 			Sta:          1,
-			CTime:        time.Now(),
+			CTime:        now,
 			RegOS:        info.RegOS,
 			RegIP:        info.RegIP,
 			LoginTime:    &now,
@@ -96,7 +103,11 @@ func (s *AuthService) LoginWithWechat(ctx context.Context, info WechatLoginUserI
 		now := time.Now()
 		user.LoginTime = &now
 		if err := s.userRepo.UpdateLoginTime(ctx, user.ID, now); err != nil {
-			log.Printf("wechat login: update login time failed for user %d: %v", user.ID, err)
+			slog.WarnContext(ctx, "update user login time failed",
+				slog.String("module", "auth"),
+				slog.Uint64("user_id", uint64(user.ID)),
+				slog.Any("err", err),
+			)
 		}
 	}
 
@@ -109,12 +120,13 @@ func (s *AuthService) LoginWithWechat(ctx context.Context, info WechatLoginUserI
 
 // GenerateToken 生成 JWT Token
 func (s *AuthService) GenerateToken(userID uint) (string, error) {
+	now := time.Now()
 	claims := UserClaims{
 		UserID: userID,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(TokenExpiration)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(now.Add(TokenExpiration)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 			Issuer:    "o2stock-api",
 		},
 	}
@@ -122,14 +134,16 @@ func (s *AuthService) GenerateToken(userID uint) (string, error) {
 	return token.SignedString([]byte(s.dbConfig.JWTSecret))
 }
 
+func (s *AuthService) keyFunc(token *jwt.Token) (any, error) {
+	if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+	}
+	return []byte(s.dbConfig.JWTSecret), nil
+}
+
 // VerifyToken 验证 JWT Token 并返回 UserID
 func (s *AuthService) VerifyToken(tokenString string) (uint, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &UserClaims{}, func(token *jwt.Token) (any, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-		}
-		return []byte(s.dbConfig.JWTSecret), nil
-	})
+	token, err := jwt.ParseWithClaims(tokenString, &UserClaims{}, s.keyFunc)
 	if err != nil {
 		return 0, err
 	}
@@ -139,31 +153,27 @@ func (s *AuthService) VerifyToken(tokenString string) (uint, error) {
 	return 0, fmt.Errorf("invalid token claims")
 }
 
-// RefreshToken 尝试刷新 Token；即使 Token 已过期，只要在宽限期内且签名正确，就允许刷新
+// RefreshToken 尝试刷新 Token；即使 Token 已过期，只要签名与算法合法且仍在宽限期内，就允许刷新。
 func (s *AuthService) RefreshToken(tokenString string) (string, uint, error) {
-	_, err := jwt.ParseWithClaims(tokenString, &UserClaims{}, func(token *jwt.Token) (any, error) {
-		return []byte(s.dbConfig.JWTSecret), nil
-	}, jwt.WithExpirationRequired())
-	if err != nil && !strings.Contains(err.Error(), "expired") {
-		return "", 0, err
-	}
-
-	token, _, err := new(jwt.Parser).ParseUnverified(tokenString, &UserClaims{})
+	// 单次解析：严格校验 HMAC 签名算法与签名本身，仅跳过 exp 校验以便在宽限期内刷新
+	token, err := jwt.ParseWithClaims(
+		tokenString,
+		&UserClaims{},
+		s.keyFunc,
+		jwt.WithoutClaimsValidation(),
+	)
 	if err != nil {
 		return "", 0, err
 	}
 	claims, ok := token.Claims.(*UserClaims)
-	if !ok {
-		return "", 0, fmt.Errorf("invalid claims")
+	if !ok || !token.Valid || claims.UserID == 0 {
+		return "", 0, fmt.Errorf("invalid token claims")
+	}
+	if claims.ExpiresAt == nil {
+		return "", 0, fmt.Errorf("token missing expiration claim")
 	}
 	if time.Now().After(claims.ExpiresAt.Time.Add(TokenGracePeriod)) {
 		return "", 0, fmt.Errorf("token expired and beyond grace period")
-	}
-	_, err = jwt.ParseWithClaims(tokenString, &UserClaims{}, func(token *jwt.Token) (any, error) {
-		return []byte(s.dbConfig.JWTSecret), nil
-	})
-	if err != nil && err.Error() != "token has invalid claims: token is expired" && !strings.Contains(err.Error(), "expired") {
-		return "", 0, err
 	}
 	newToken, err := s.GenerateToken(claims.UserID)
 	if err != nil {
@@ -178,35 +188,22 @@ func (s *AuthService) IsTokenNearExpiry(tokenString string) bool {
 	if err != nil {
 		return false
 	}
-	if claims, ok := token.Claims.(*UserClaims); ok {
+	if claims, ok := token.Claims.(*UserClaims); ok && claims.ExpiresAt != nil {
 		return time.Until(claims.ExpiresAt.Time) < TokenRefreshThreshold
 	}
 	return false
 }
 
 func (s *AuthService) code2Session(ctx context.Context, code string) (*WechatLoginResponse, error) {
-	if s.dbConfig.WxAppID == "" || s.dbConfig.WxAppSecret == "" {
+	client := s.wxClient
+	if client == nil && s.dbConfig != nil {
+		client = wechat.NewClient(config.WechatConfig{
+			AppID:     s.dbConfig.WxAppID,
+			AppSecret: s.dbConfig.WxAppSecret,
+		})
+	}
+	if client == nil {
 		return nil, fmt.Errorf("missing wechat config")
 	}
-	url := fmt.Sprintf("https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
-		s.dbConfig.WxAppID, s.dbConfig.WxAppSecret, code)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	var result WechatLoginResponse
-	if err := jsoniter.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	log.Printf("wechat login resp: openid=%s, unionid=%s", result.OpenID, result.UnionID)
-	if result.ErrCode != 0 {
-		return nil, fmt.Errorf("wechat api error: %d %s", result.ErrCode, result.ErrMsg)
-	}
-	return &result, nil
+	return client.Code2Session(ctx, code)
 }

@@ -1,38 +1,25 @@
-#!/bin/bash
-
-# Build script that embeds .env content into the binary
-# Usage: ./build.sh [output_name] [target_cmd]
+#!/usr/bin/env bash
+# 根目录兼容构建入口：委托给 deploy/build.sh（不再将 .env 密钥内嵌进二进制）
 #
-# Examples:
-#   ./build.sh                               # Build o2stock-crawler-ol2
-#   ./build.sh api o2stock-api               # Build o2stock-api
-#   ./build.sh crawler o2stock-crawler-ol2   # Build crawler o2stock-crawler-ol2
+# 用法兼容:
+#   ./build.sh                               # 编译全部组件到 ./dist（或指定单组件到当前目录）
+#   ./build.sh o2stock-api o2stock-api       # 兼容旧参数：编译 cmd/o2stock-api 到 ./o2stock-api
 
+set -euo pipefail
 
-# --- 加载系统和用户的环境变量 ---
-source /etc/profile
-source ~/.bashrc
-# ---------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-set -e
-
-OUTPUT_NAME="${1:-o2stock-crawler-ol2}"
-TARGET_CMD="${2:-o2stock-crawler-ol2}"
-
-ENV_FILE=".env"
-if [ ! -f "$ENV_FILE" ]; then
-    echo "Warning: .env file not found, building without embedded config"
-    ENV_CONTENT=""
-else
-    # Read .env content and escape for ldflags
-    ENV_CONTENT=$(cat "$ENV_FILE" | tr '\n' '\\' | sed 's/\\/\\n/g' | sed 's/\\n$//')
+if [[ $# -eq 0 ]]; then
+  echo "[INFO] 推荐使用 ./deploy/build.sh 或 ./deploy/deploy.sh 进行版本化构建与发版"
+  exec "${SCRIPT_DIR}/deploy/build.sh" --out-dir "${SCRIPT_DIR}/dist"
 fi
 
-# Build with embedded env
-echo "Building ${OUTPUT_NAME} from cmd/${TARGET_CMD}..."
-go build -ldflags "-X 'o2stock-crawler/internal/config.EmbeddedEnv=${ENV_CONTENT}'" \
-    -o "${OUTPUT_NAME}" \
-    "./cmd/${TARGET_CMD}"
+OUTPUT_NAME="${1}"
+TARGET_CMD="${2:-${1}}"
 
-echo "Build complete: ${OUTPUT_NAME}"
-echo "The binary now contains embedded configuration from .env"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+"${SCRIPT_DIR}/deploy/build.sh" --out-dir "$TMP_DIR" --only "$TARGET_CMD"
+mv -f "${TMP_DIR}/${TARGET_CMD}" "${SCRIPT_DIR}/${OUTPUT_NAME}"
+echo "Build complete: ${OUTPUT_NAME} (runtime config loaded from .env / /app/o2stock/.env)"
