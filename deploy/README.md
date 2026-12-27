@@ -82,15 +82,28 @@ sudo ./deploy/deploy.sh -f --sync-systemd
 4. 更新 `/etc/systemd/system/o2stock-api.service` 并 `systemctl daemon-reload`
 5. 重启 `o2stock-api` 并自动探测 `/healthz`（失败自动回滚并打印最近 50 行 `journalctl` 日志）
 
-### 第 4 步（可选但推荐）：配置 journald 持久化与磁盘配额
+### 第 4 步（可选，整机仅配一次）：检查 `/etc/systemd/journald.conf`
 
-防止长期运行日志撑爆磁盘或重启丢失：
+`journald` 是整机共享的系统级守护进程，**无需为单个项目创建 `/etc/systemd/journald.conf.d/*.conf`**。直接在主机统一的 `/etc/systemd/journald.conf` 中设置即可（2C2G 多服务共用参考）：
 
-```bash
-sudo ./deploy/install-systemd.sh --no-restart --configure-journald
+```ini
+[Journal]
+Storage=persistent
+Compress=yes
+SystemMaxUse=300M
+SystemMaxFileSize=32M
+SystemKeepFree=1G
+SystemMaxFiles=20
+RuntimeMaxUse=32M
+MaxRetentionSec=14day
 ```
 
-（会写入 `/etc/systemd/journald.conf.d/o2stock.conf`：`Storage=persistent`、`SystemMaxUse=1G`、`MaxRetentionSec=30day`、`Compress=yes`）
+修改后执行：
+
+```bash
+sudo systemctl restart systemd-journald
+journalctl --disk-usage
+```
 
 ### 第 5 步：验证服务与版本
 

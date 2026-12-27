@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# deploy/install-systemd.sh - 安装或更新 systemd unit 并配置 journald 日志配额建议
+# deploy/install-systemd.sh - 安装或更新 o2stock-api.service systemd unit
 #
 # 用法:
-#   sudo ./deploy/install-systemd.sh [--no-restart] [--configure-journald]
+#   sudo ./deploy/install-systemd.sh [--no-restart]
 
 set -euo pipefail
 
@@ -11,7 +11,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.sh"
 
 NO_RESTART=false
-CONFIGURE_JOURNALD=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,12 +18,8 @@ while [[ $# -gt 0 ]]; do
       NO_RESTART=true
       shift
       ;;
-    --configure-journald)
-      CONFIGURE_JOURNALD=true
-      shift
-      ;;
     -h|--help)
-      echo "用法: sudo $0 [--no-restart] [--configure-journald]"
+      echo "用法: sudo $0 [--no-restart]"
       exit 0
       ;;
     *)
@@ -48,19 +43,6 @@ chmod 0644 "$UNIT_DST"
 
 systemctl daemon-reload
 systemctl enable "$API_SERVICE_NAME"
-
-if [[ "$CONFIGURE_JOURNALD" == true ]]; then
-  log_info "写入 journald 磁盘配额配置: /etc/systemd/journald.conf.d/o2stock.conf"
-  mkdir -p /etc/systemd/journald.conf.d
-  cat > /etc/systemd/journald.conf.d/o2stock.conf <<'EOF'
-[Journal]
-Storage=persistent
-SystemMaxUse=1G
-MaxRetentionSec=30day
-Compress=yes
-EOF
-  systemctl restart systemd-journald
-fi
 
 if [[ "$NO_RESTART" == false ]]; then
   if [[ -x "${CURRENT_LINK}/${API_SERVICE_NAME}" ]]; then
