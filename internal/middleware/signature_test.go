@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"o2stock-crawler/internal/db"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"o2stock-crawler/internal/db"
 )
 
 func TestSignatureMiddleware(t *testing.T) {
@@ -55,7 +58,7 @@ func TestSignatureMiddleware(t *testing.T) {
 	})
 
 	t.Run("Invalid Signature", func(t *testing.T) {
-		nonce := "1234567890123456"
+		nonce := "1234567890123459"
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
 
 		req := httptest.NewRequest("GET", "/test", nil)
@@ -67,7 +70,7 @@ func TestSignatureMiddleware(t *testing.T) {
 		w := httptest.NewRecorder()
 		handler(w, req)
 
-		if w.Code != http.StatusUnauthorized {
+		if w.Code != http.StatusUnauthorized || !bytes.Contains(w.Body.Bytes(), []byte("Invalid signature")) {
 			t.Errorf("Expected 401 Unauthorized, got %d", w.Code)
 		}
 	})
@@ -157,4 +160,57 @@ func TestSignatureMiddleware(t *testing.T) {
 			t.Errorf("Expected 401 Unauthorized for replay, got %d", w2.Code)
 		}
 	})
+}
+
+func TestNonceCacheConcurrent(t *testing.T) {
+	var cache NonceCache
+	var wg sync.WaitGroup
+	var accepted atomic.Int32
+	for i := 0; i < 64; i++ {
+		wg.Go(func() {
+			if err := cache.tryAdd("test-nonce"); err == nil {
+				accepted.Add(1)
+			} else if err != errNonceReused {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if accepted.Load() != 1 {
+		t.Fatalf("accepted %d", accepted.Load())
+	}
+}
+
+func TestNonceCacheCapacity(t *testing.T) {
+	var c NonceCache
+	for i := 0; i < maxNonceCacheEntries; i++ {
+		if err := c.tryAdd(strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.tryAdd("overflow"); err != errNonceFull || c.Exists("overflow") {
+		t.Fatalf("cache not bounded: %v", err)
+	}
+	c.queue[0].added = time.Now().Add(-nonceExpiration)
+	if err := c.tryAdd("new"); err != nil || c.Exists("0") || !c.Exists("1") {
+		t.Fatalf("invalid eviction: %v", err)
+	}
+}
+
+func TestRejectedRequestsDoNotConsumeNonce(t *testing.T) {
+	cfg := &db.Config{EnableSignature: true, SignatureSecret: "test"}
+	var c NonceCache
+	h := signatureMiddleware(cfg, &c)(func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected dispatch") })
+	const nonce = "test-rejected-nonce"
+	for _, tc := range []struct{ size, status int }{{0, 401}, {maxSignatureBodyBytes + 1, 413}} {
+		r := httptest.NewRequest("POST", "/test", bytes.NewReader(make([]byte, tc.size)))
+		r.Header.Set("x-signature", "invalid")
+		r.Header.Set("x-timestamp", strconv.FormatInt(time.Now().Unix(), 10))
+		r.Header.Set("x-nonce", nonce)
+		w := httptest.NewRecorder()
+		h(w, r)
+		if w.Code != tc.status || c.Exists(nonce) || w.Result().Header.Get("Content-Type") != "application/json; charset=utf-8" {
+			t.Fatalf("status=%d cached=%v", w.Code, c.Exists(nonce))
+		}
+	}
 }

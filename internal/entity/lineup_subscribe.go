@@ -6,7 +6,7 @@ import "time"
 type LineupSubscribe struct {
 	ID           uint       `gorm:"primaryKey;column:id"`
 	UserID       uint       `gorm:"column:user_id;uniqueIndex"`
-	Status       uint8      `gorm:"column:status;default:1"` // 订阅状态：1 已订阅；0 已取消
+	Status       uint8      `gorm:"column:status"` // 订阅状态：1 已订阅；0 已取消
 	PushCount    uint       `gorm:"column:push_count;default:0"`
 	LastPushTime *time.Time `gorm:"column:last_push_time"`
 	CreatedAt    time.Time  `gorm:"column:created_at;autoCreateTime"`

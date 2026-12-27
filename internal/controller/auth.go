@@ -158,8 +158,7 @@ func (c *AuthController) OptionalMiddleware(next http.HandlerFunc) http.HandlerF
 }
 
 func writeUnauthorized(w http.ResponseWriter, msg string) {
-	w.WriteHeader(http.StatusUnauthorized)
-	middleware.WriteJSON(w, api.Error(http.StatusUnauthorized, msg))
+	middleware.WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, msg))
 }
 
 // GetUserIDFromContext 从 Context 获取 UserID

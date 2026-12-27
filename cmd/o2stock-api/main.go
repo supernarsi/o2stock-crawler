@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -55,35 +56,32 @@ func run() int {
 	return 0
 }
 
-func runServer() error {
-
-	dbCfg, err := db.LoadConfigFromEnv()
-	if err != nil {
-		return fmt.Errorf("load db config: %w", err)
+func validateAPISecrets(cfg *db.Config) error {
+	if cfg.Debug {
+		return nil
 	}
-
-	if !dbCfg.Debug {
-		if dbCfg.JWTSecret == "default_secret" {
-			slog.Warn("JWT_SECRET is using insecure default value in non-debug mode")
+	invalid := func(value string) bool {
+		switch strings.TrimSpace(value) {
+		case "", "default_secret", "default_sig_secret", "CHANGE_ME_STRONG_JWT_SECRET", "CHANGE_ME_STRONG_SIGN_SECRET":
+			return true
 		}
-		if dbCfg.EnableSignature && dbCfg.SignatureSecret == "default_sig_secret" {
-			slog.Warn("SIGNATURE_SECRET is using insecure default value in non-debug mode")
-		}
+		return false
 	}
-
-	database, err := db.Open(dbCfg)
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
+	if invalid(cfg.JWTSecret) {
+		return errors.New("JWT_SECRET must be configured in non-debug mode")
 	}
-	defer database.Close()
+	if cfg.EnableSignature && invalid(cfg.SignatureSecret) {
+		return errors.New("SIGNATURE_SECRET must be configured when signatures are enabled")
+	}
+	return nil
+}
 
+func newAPIHandler(database *db.DB, dbCfg *db.Config) http.Handler {
 	apiCtl := controller.NewAPI(database, dbCfg)
 	authCtl := controller.NewAuthController(database, dbCfg)
 
-	// 定义全局中间件（Recovery/RequestID/Client 最先执行，便于后续链路日志与 ctx 取值）
+	// Recovery 和 RequestID 包裹整个 mux，覆盖方法不匹配和未注册路径。
 	globalMiddlewares := []middleware.Middleware{
-		middleware.RecoveryMiddleware,
-		middleware.RequestIDMiddleware,
 		middleware.ClientMiddleware,
 		middleware.CORS,
 		middleware.Logging,
@@ -134,21 +132,41 @@ func runServer() error {
 	mux := http.NewServeMux()
 
 	// 监控与测试接口，不需要任何鉴权/签名等中间件，直接挂在 mux 上
-	mux.HandleFunc("/", middleware.RecoveryMiddleware(apiCtl.Test()))
-	mux.HandleFunc("/healthz", middleware.RecoveryMiddleware(middleware.CORS(apiCtl.Healthz())))
-	mux.HandleFunc("/crawler/healthz", middleware.RecoveryMiddleware(apiCtl.CrawlerHealthz()))
+	mux.HandleFunc("/", apiCtl.Test())
+	mux.HandleFunc("/healthz", middleware.CORS(apiCtl.Healthz()))
+	mux.HandleFunc("/crawler/healthz", apiCtl.CrawlerHealthz())
 
 	router.Apply(mux)
 	authGroup.Apply(mux)
 
+	return middleware.RecoveryMiddleware(middleware.RequestIDMiddleware(mux.ServeHTTP))
+}
+
+func runServer() error {
+
+	dbCfg, err := db.LoadConfigFromEnv()
+	if err != nil {
+		return fmt.Errorf("load db config: %w", err)
+	}
+
+	if err := validateAPISecrets(dbCfg); err != nil {
+		return err
+	}
+
+	database, err := db.Open(dbCfg)
+	if err != nil {
+		return fmt.Errorf("open db: %w", err)
+	}
+	defer database.Close()
+
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080"
 	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           newAPIHandler(database, dbCfg),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,

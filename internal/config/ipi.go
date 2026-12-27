@@ -3,7 +3,28 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
+
+const DefaultNBASeason = "2025-26"
+
+// NBASeason 为抓取与 IPI 提供统一的赛季，兼容仅配置 IPI_SEASON 的环境。
+func NBASeason() string {
+	for _, key := range []string{"NBA_SEASON", "IPI_SEASON"} {
+		if season := strings.TrimSpace(os.Getenv(key)); season != "" {
+			return season
+		}
+	}
+	return DefaultNBASeason
+}
+
+// IPISeason 允许显式指定不同的分析赛季。
+func IPISeason() string {
+	if s := strings.TrimSpace(os.Getenv("IPI_SEASON")); s != "" {
+		return s
+	}
+	return NBASeason()
+}
 
 // IPIConfig IPI 计算相关配置（权重、阈值、OVR 区间、分位档位等）
 type IPIConfig struct {
@@ -88,7 +109,7 @@ func DefaultIPIConfig() IPIConfig {
 			PowerTrendWeight:   0.35,
 		},
 		HistoryDays: 90,
-		Season:      "2025-26",
+		Season:      DefaultNBASeason,
 	}
 }
 
@@ -207,9 +228,7 @@ func LoadIPIConfigFromEnv() IPIConfig {
 			cfg.HistoryDays = i
 		}
 	}
-	if v := os.Getenv("IPI_SEASON"); v != "" {
-		cfg.Season = v
-	}
+	cfg.Season = IPISeason()
 
 	return cfg
 }

@@ -3,12 +3,13 @@ package service
 import (
 	"context"
 	"log/slog"
+	"strconv"
+	"time"
+
 	"o2stock-crawler/internal/consts"
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/entity"
-	"strconv"
-	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -28,20 +29,21 @@ func NewSnapshotService(database *db.DB) *SnapshotService {
 
 // SaveSnapshot 将当前的球员快照保存到 players 和 p_p_history 表中
 func (s *SnapshotService) SaveSnapshot(ctx context.Context, rosterList []crawler.RosterItemModel, now time.Time) error {
-	// 使用事务
-	return s.db.Transaction(func(tx *gorm.DB) error {
-		// 1. 去重：按 playerID + versionStr + cardTypeStr 作为唯一键
-		unique := make(map[uint]*crawler.RosterItemModel)
-		playerIDs := make([]uint, 0, len(rosterList))
-		for i := range rosterList {
-			item := &rosterList[i]
-			// 假设 player_id 是全局唯一的复合主键标识 (根据业务逻辑)
-			if _, ok := unique[item.PlayerID]; !ok {
-				unique[item.PlayerID] = item
-				playerIDs = append(playerIDs, item.PlayerID)
-			}
+	// 同一球员只保留第一条有效快照，防止异常等级污染现价和历史价。
+	unique := make(map[uint]*crawler.RosterItemModel)
+	playerIDs := make([]uint, 0, len(rosterList))
+	for i := range rosterList {
+		item := &rosterList[i]
+		if !item.Valid() || unique[item.PlayerID] != nil {
+			continue
 		}
-
+		unique[item.PlayerID] = item
+		playerIDs = append(playerIDs, item.PlayerID)
+	}
+	if len(playerIDs) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 2. 批量查询已存在的球员，避免 INSERT ... ON DUPLICATE KEY UPDATE 导致 ID 跳号
 		var existingPlayers []entity.Player
 		if err := tx.WithContext(ctx).Where("player_id IN ?", playerIDs).Find(&existingPlayers).Error; err != nil {

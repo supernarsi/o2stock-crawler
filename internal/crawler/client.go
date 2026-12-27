@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"time"
 
+	"o2stock-crawler/internal/logger"
+
 	jsoniter "github.com/json-iterator/go"
 )
 
@@ -109,7 +111,7 @@ func (c *Client) FetchRoster(ctx context.Context, teamId int, page int) (*APIRes
 		nil,
 	)
 	if err != nil {
-		return nil, err
+		return nil, logger.HTTPError(err)
 	}
 
 	nonceStr := c.generateNonceStr(5)
@@ -141,22 +143,22 @@ func (c *Client) FetchRoster(ctx context.Context, teamId int, page int) (*APIRes
 	)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, logger.HTTPError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("请求球员数据接口失败，状态码: %s", resp.Status)
+		return nil, fmt.Errorf("请求球员数据接口失败，状态码: %d", resp.StatusCode)
 	}
 
 	var out APIResponse
 	// 使用 jsoniter 解析
 	if err := jsoniter.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("解析球员数据失败: %s", err.Error())
+		return nil, fmt.Errorf("解析球员数据失败: %T", err)
 	}
 
 	if out.Code != 0 {
-		return nil, fmt.Errorf("请求球员数据接口失败，错误码: %d 错误信息: %s", out.Code, out.Msg)
+		return nil, fmt.Errorf("请求球员数据接口失败，错误码: %d", out.Code)
 	}
 	slog.DebugContext(ctx, "fetched player roster",
 		slog.String("module", "crawler"),
@@ -185,9 +187,17 @@ func (c *Client) generateSign(nonceStr string, timestamp int64) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// Valid 检查快照和通知共同依赖的球员标识和突破等级。
+func (item RosterItemModel) Valid() bool {
+	return item.PlayerID > 0 && item.PlayerID <= 1<<32-1 && item.Grade >= 1 && item.Grade <= 7
+}
+
 func (c *Client) parseRosterItem(item RosterItem) RosterItemModel {
-	playerID, _ := strconv.Atoi(item.PlayerID)
-	grade, _ := strconv.Atoi(item.Grade)
+	playerID, idErr := strconv.ParseUint(item.PlayerID, 10, 32)
+	grade, gradeErr := strconv.ParseUint(item.Grade, 10, 8)
+	if idErr != nil || gradeErr != nil {
+		return RosterItemModel{}
+	}
 	// 兼容 overAll / over_all 两种字段名，优先取非零值
 	overAll := item.OverAll
 	if overAll == 0 && item.OverAllSnake != 0 {
@@ -215,9 +225,14 @@ func (c *Client) parseRosterItem(item RosterItem) RosterItemModel {
 }
 
 func (c *Client) ParseRosterItemList(items []RosterItem) []RosterItemModel {
-	rosterList := make([]RosterItemModel, len(items))
-	for i, item := range items {
-		rosterList[i] = c.parseRosterItem(item)
+	rosterList := make([]RosterItemModel, 0, len(items))
+	for _, raw := range items {
+		if item := c.parseRosterItem(raw); item.Valid() {
+			rosterList = append(rosterList, item)
+		}
+	}
+	if dropped := len(items) - len(rosterList); dropped > 0 {
+		slog.Warn("skipping invalid player IDs or grades", slog.String("module", "crawler"), slog.Int("dropped", dropped))
 	}
 	return rosterList
 }
@@ -267,7 +282,7 @@ func (c *Client) FetchItemList(ctx context.Context) (*ItemListResponse, error) {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ItemListURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, logger.HTTPError(err)
 	}
 	q := req.URL.Query()
 	q.Set("openid", c.cfg.OpenID)            // 用户 openid
@@ -280,20 +295,20 @@ func (c *Client) FetchItemList(ctx context.Context) (*ItemListResponse, error) {
 	slog.DebugContext(ctx, "requesting item list", slog.String("module", "crawler"))
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, logger.HTTPError(err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("请求道具列表接口失败，状态码: %s", resp.Status)
+		return nil, fmt.Errorf("请求道具列表接口失败，状态码: %d", resp.StatusCode)
 	}
 
 	var out ItemListResponse
 	if err := jsoniter.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("解析道具列表失败: %s", err.Error())
+		return nil, fmt.Errorf("解析道具列表失败: %T", err)
 	}
 	if out.Code != 0 {
-		return nil, fmt.Errorf("请求道具列表接口失败，错误码: %d 错误信息: %s", out.Code, out.Msg)
+		return nil, fmt.Errorf("请求道具列表接口失败，错误码: %d", out.Code)
 	}
 	slog.DebugContext(ctx, "fetched item list",
 		slog.String("module", "crawler"),

@@ -30,7 +30,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 UNIT_SRC="${SCRIPT_DIR}/systemd/${API_SERVICE_NAME}.service"
-UNIT_DST="/etc/systemd/system/${API_SERVICE_NAME}.service"
 
 if [[ ! -f "$UNIT_SRC" ]]; then
   log_error "未找到 unit 模板: ${UNIT_SRC}"
@@ -38,8 +37,8 @@ if [[ ! -f "$UNIT_SRC" ]]; then
 fi
 
 log_info "安装 systemd unit: ${UNIT_DST}"
-cp -f "$UNIT_SRC" "$UNIT_DST"
-chmod 0644 "$UNIT_DST"
+install -m 0644 "$UNIT_SRC" "$UNIT_DST.tmp.$$"
+mv -f "$UNIT_DST.tmp.$$" "$UNIT_DST"
 
 systemctl daemon-reload
 systemctl enable "$API_SERVICE_NAME"

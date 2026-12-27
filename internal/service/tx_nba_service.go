@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strconv"
+	"strings"
+	"time"
+
+	"o2stock-crawler/internal/config"
 	"o2stock-crawler/internal/crawler"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/entity"
-	"os"
-	"strconv"
-	"strings"
-	"time"
 
 	jsoniter "github.com/json-iterator/go"
 	"gorm.io/gorm"
@@ -230,7 +231,7 @@ func (s *TxNBAService) SyncPlayerSeasonStats(ctx context.Context, txPlayerIDs []
 		seasonStats := entity.PlayerSeasonStats{
 			TxPlayerID:           pid,
 			PlayerName:           playerName,
-			Season:               currentNBASeason(),
+			Season:               config.NBASeason(),
 			SeasonType:           1, // 常规赛
 			GamesPlayed:          1, // API 目前没有直接给场次，这里先固定 1
 			Minutes:              s.findStatValue(stats, "minutesPG"),
@@ -559,14 +560,4 @@ func (s *TxNBAService) findStatRank(stats []struct {
 		}
 	}
 	return 0
-}
-
-func currentNBASeason() string {
-	if s := strings.TrimSpace(os.Getenv("NBA_SEASON")); s != "" {
-		return s
-	}
-	if s := strings.TrimSpace(os.Getenv("IPI_SEASON")); s != "" {
-		return s
-	}
-	return "2025-26"
 }

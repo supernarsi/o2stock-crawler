@@ -18,22 +18,15 @@ func Init(cfg Config) (func(), string, error) {
 	cleanup := func() {}
 	useJournald := false
 	var jw journalWriter
-
-	switch cfg.Sink {
-	case SinkJournald:
+	var initErr error
+	if cfg.Sink == SinkJournald || cfg.Sink == SinkAuto {
 		w, err := openJournalWriter()
-		if err != nil {
-			return cleanup, SinkStdout, fmt.Errorf("open journald socket: %w", err)
-		}
-		jw = w
-		useJournald = true
-	case SinkAuto:
-		if w, err := openJournalWriter(); err == nil {
+		if err == nil {
 			jw = w
 			useJournald = true
+		} else if cfg.Sink == SinkJournald {
+			initErr = fmt.Errorf("open journald socket: %w", err)
 		}
-	case SinkStdout:
-		useJournald = false
 	}
 
 	var handler slog.Handler
@@ -74,13 +67,14 @@ func Init(cfg Config) (func(), string, error) {
 	slog.SetDefault(l)
 	// 标准库 log.Printf 会自动转发至 slog.Default()，去掉冗余时间戳前缀
 	log.SetFlags(0)
-	return cleanup, activeSink, nil
+	return cleanup, activeSink, initErr
 }
 
 func newStreamHandler(cfg Config, w *os.File) slog.Handler {
 	opts := &slog.HandlerOptions{
-		Level:     cfg.Level,
-		AddSource: cfg.AddSource,
+		Level:       cfg.Level,
+		AddSource:   cfg.AddSource,
+		ReplaceAttr: sanitizeAttr,
 	}
 	var base slog.Handler
 	if cfg.Format == FormatJSON {

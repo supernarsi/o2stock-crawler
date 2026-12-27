@@ -2,8 +2,10 @@ package repositories
 
 import (
 	"context"
-	"o2stock-crawler/internal/entity"
 	"time"
+
+	"o2stock-crawler/internal/config"
+	"o2stock-crawler/internal/entity"
 
 	"gorm.io/gorm"
 )
@@ -52,14 +54,14 @@ func (r *StatsRepository) GetRecentGameStats(ctx context.Context, txPlayerID uin
 }
 
 // GetSeasonStatsByTxPlayerIDs 批量查询指定赛季、赛季类型的球员赛季数据
-// season 如 "25-26"，seasonType 1=常规赛；若 season 为空则默认 "25-26"，seasonType<=0 则默认 1
+// season 为空时使用配置的 NBA 赛季，seasonType<=0 默认常规赛。
 func (r *StatsRepository) GetSeasonStatsByTxPlayerIDs(ctx context.Context, txPlayerIDs []uint, season string, seasonType int) (map[uint]*entity.PlayerSeasonStats, error) {
 	out := make(map[uint]*entity.PlayerSeasonStats)
 	if len(txPlayerIDs) == 0 {
 		return out, nil
 	}
 	if season == "" {
-		season = "2025-26"
+		season = config.NBASeason()
 	}
 	if seasonType <= 0 {
 		seasonType = 1

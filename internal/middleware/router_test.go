@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	stdjson "encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"o2stock-crawler/api"
@@ -80,5 +82,16 @@ func TestDecodeJSONBody_RejectsOversizePayload(t *testing.T) {
 	var out map[string]any
 	if err := DecodeJSONBody(req, &out); err == nil {
 		t.Fatal("expected error for oversize JSON body")
+	}
+}
+
+func TestHTTPLogExcludesQuery(t *testing.T) {
+	var b bytes.Buffer
+	prev := slog.Default()
+	defer slog.SetDefault(prev)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
+	Logging(func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), httptest.NewRequest("GET", "/players?secret=PRIVATE_QUERY", nil))
+	if strings.Contains(b.String(), "PRIVATE_QUERY") || !strings.Contains(b.String(), "/players") {
+		t.Fatal(b.String())
 	}
 }

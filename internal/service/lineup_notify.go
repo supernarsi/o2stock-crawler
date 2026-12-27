@@ -101,10 +101,14 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 		wg.Add(1)
 		go func(openid string, uid uint) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
 
-			if err := s.wechat.SendLineupNotify(openid, templateID, page, targetRec.TotalPredictedPower); err != nil {
+			if err := s.wechat.SendLineupNotifyWithContext(ctx, openid, templateID, page, targetRec.TotalPredictedPower); err != nil {
 				slog.ErrorContext(ctx, "send lineup notify failed",
 					slog.String("module", "lineup_notify"),
 					slog.Uint64("user_id", uint64(uid)),
@@ -127,6 +131,9 @@ func (s *LineupNotifyService) RunDailyNotify(ctx context.Context) error {
 	}
 
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	slog.InfoContext(ctx, "daily lineup notify completed",
 		slog.String("module", "lineup_notify"),
 		slog.Int("success", int(successCount.Load())),

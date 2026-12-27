@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 type memoryJournalWriter struct {
@@ -152,5 +157,21 @@ func TestContextAttrHandler_InjectsRequestID(t *testing.T) {
 	l.InfoContext(ctx, "hello")
 	if !strings.Contains(buf.String(), "request_id=req-abc") {
 		t.Fatalf("expected request_id in stdout log, got: %s", buf.String())
+	}
+}
+
+func TestWrappedErrorRedaction(t *testing.T) {
+	var buf bytes.Buffer
+	stream := slog.NewJSONHandler(&buf, &slog.HandlerOptions{ReplaceAttr: sanitizeAttr})
+	mw := &memoryJournalWriter{}
+	for _, handler := range []slog.Handler{stream, newJournaldHandler(mw, Config{})} {
+		l := slog.New(handler)
+		l.Error("query", slog.Any("err", fmt.Errorf("create: %w", &mysql.MySQLError{Number: 1062, Message: "PRIVATE_OPENID"})))
+		l.Error("network", slog.Any("err", &url.Error{URL: "https://example.invalid/?secret=PRIVATE_SECRET", Err: errors.New("PRIVATE_TOKEN")}))
+	}
+	for _, out := range []string{buf.String(), string(bytes.Join(mw.entries, nil))} {
+		if strings.Contains(out, "PRIVATE_") || !strings.Contains(out, "1062") || !strings.Contains(out, "HTTP request failed") {
+			t.Fatal(out)
+		}
 	}
 }

@@ -40,7 +40,7 @@ type Config struct {
 //   - WX_APP_SECRET:
 //   - JWT_SECRET: default_secret
 //   - SIGNATURE_SECRET: default_sig_secret
-//   - ENABLE_SIGNATURE: false
+//   - ENABLE_SIGNATURE: true
 //   - DEBUG: false
 func LoadConfigFromEnv() (*Config, error) {
 	host := getenvDefault("DB_HOST", "127.0.0.1")

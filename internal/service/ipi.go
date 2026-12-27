@@ -55,7 +55,9 @@ type IPIService struct {
 
 // NewIPIService 创建 IPI 服务（使用默认配置）
 func NewIPIService(database *db.DB) *IPIService {
-	return &IPIService{db: database, config: config.DefaultIPIConfig()}
+	cfg := config.DefaultIPIConfig()
+	cfg.Season = config.IPISeason()
+	return &IPIService{db: database, config: cfg}
 }
 
 // NewIPIServiceWithConfig 使用指定配置创建 IPI 服务
@@ -561,7 +563,7 @@ func (s *IPIService) BatchCalcIPI(ctx context.Context, playerIDs []uint) ([]mode
 	// 本赛季场均数据
 	season := s.config.Season
 	if season == "" {
-		season = "2025-26"
+		season = config.IPISeason()
 	}
 	seasonStatsMap, err := statsRepo.GetSeasonStatsByTxPlayerIDs(ctx, txIDs, season, 1)
 	if err != nil {

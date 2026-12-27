@@ -2,50 +2,37 @@ package service
 
 import (
 	"context"
-	"o2stock-crawler/internal/db"
-	"o2stock-crawler/internal/db/repositories"
 	"testing"
 
-	"github.com/joho/godotenv"
+	"o2stock-crawler/internal/db/repositories"
 )
 
-func setupTestDB(t *testing.T) (*db.DB, func()) {
-	_ = godotenv.Load("../../.env")
+type mockPlayerFavorites struct {
+	repositories.FavRepositoryInterface
+	ids map[uint]bool
+}
 
-	cfg, err := db.LoadConfigFromEnv()
-	if err != nil {
-		t.Skipf("skip test: %v", err)
+func (m *mockPlayerFavorites) Count(_ context.Context, _, id uint) (int64, error) {
+	if m.ids[id] {
+		return 1, nil
 	}
+	return 0, nil
+}
 
-	database, err := db.Open(cfg)
-	if err != nil {
-		t.Skipf("skip test: %v", err)
-	}
+func (m *mockPlayerFavorites) CountUserTotal(context.Context, uint) (int64, error) {
+	return int64(len(m.ids)), nil
+}
 
-	return database, func() { database.Close() }
+func (m *mockPlayerFavorites) Add(_ context.Context, _, id uint) error {
+	m.ids[id] = true
+	return nil
 }
 
 func TestUserFavLimit(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping database test in short mode")
-	}
-
-	database, teardown := setupTestDB(t)
-	defer teardown()
-
-	ctx := context.Background()
-	userSvc := NewUserPlayerService(
-		database,
-		repositories.NewOwnRepository(database.DB),
-		repositories.NewPlayerRepository(database.DB),
-		repositories.NewItemRepository(database.DB),
-		repositories.NewFavRepository(database.DB),
-	)
-	userID := uint(99998) // Another Test User ID
-
-	// Clean up
-	database.DB.Exec("DELETE FROM u_p_fav WHERE uid = ?", userID)
-	defer database.DB.Exec("DELETE FROM u_p_fav WHERE uid = ?", userID)
+	ctx := t.Context()
+	repo := &mockPlayerFavorites{ids: make(map[uint]bool)}
+	userSvc := &UserPlayerService{favRepo: repo}
+	userID := uint(1)
 
 	// 1. Insert 50 favs
 	for i := 0; i < 50; i++ {
@@ -58,6 +45,9 @@ func TestUserFavLimit(t *testing.T) {
 
 	// 2. Try to insert 51st fav
 	err := userSvc.FavPlayer(ctx, userID, 30000)
+	if len(repo.ids) != 50 {
+		t.Fatalf("got %d favorites", len(repo.ids))
+	}
 	if err == nil {
 		t.Fatal("expected error when exceeding fav limit, got nil")
 	}

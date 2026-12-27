@@ -199,7 +199,8 @@ func (a *API) MultiPlayersHistory() http.HandlerFunc {
 
 		historyList, err := a.playersService.GetMultiPlayersHistory(ctx, playerIDs, 200)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: err.Error()}
+			slog.ErrorContext(ctx, "get multi-player history failed", slog.String("module", "players"), slog.Any("err", err))
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "查询球员历史价格失败，请稍后重试"}
 		}
 
 		return api.MultiPlayersHistoryRes{History: historyList}, nil

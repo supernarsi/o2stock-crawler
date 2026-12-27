@@ -11,7 +11,7 @@ import (
 func (a *API) SubscribeLineup() http.HandlerFunc {
 	return middleware.API(func(r *http.Request) (any, *middleware.APIError) {
 		var req struct {
-			Subscribe bool `json:"subscribe"`
+			Subscribe *bool `json:"subscribe"`
 		}
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
 			return nil, &middleware.APIError{
@@ -31,8 +31,11 @@ func (a *API) SubscribeLineup() http.HandlerFunc {
 			}
 		}
 
+		if req.Subscribe == nil {
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "missing subscribe"}
+		}
 		var status uint8
-		if req.Subscribe {
+		if *req.Subscribe {
 			status = 1
 		}
 

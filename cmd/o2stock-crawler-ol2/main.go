@@ -289,6 +289,9 @@ func fetchTeamRoster(ctx context.Context, client *crawler.Client, snapshotServic
 		}
 
 		rosterList := client.ParseRosterItemList(resp.Data.RosterList)
+		if len(resp.Data.RosterList) > 0 && len(rosterList) == 0 {
+			return nil, fmt.Errorf("球队 %d 第 %d 页无有效球员 ID 或等级", teamId, page)
+		}
 		hasMore := resp.Data.HasMore
 
 		slog.Info("抓取球队分页成功",

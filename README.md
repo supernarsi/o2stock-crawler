@@ -53,7 +53,8 @@ deploy/                     # Build, versioned release, rollback scripts & syste
 cp .env.example .env
 go mod tidy
 
-# Run API server
+# Set DB credentials and replace JWT_SECRET and SIGNATURE_SECRET in .env before starting.
+# Run API server on 127.0.0.1:8080 by default
 go run ./cmd/o2stock-api
 
 # Run crawlers / jobs
@@ -69,7 +70,9 @@ go run ./cmd/o2stock-player-extra sync
 ```bash
 gofmt -w .
 go vet ./...
-go test -short ./...
+go test ./...
+go test -race -shuffle=on -count=3 ./...
+bash deploy/release_test.sh
 ```
 
 ## Logging (`journalctl`)

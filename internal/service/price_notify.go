@@ -150,9 +150,13 @@ func (s *PriceNotifyService) RunForPlayerIDs(ctx context.Context, playerIDs []ui
 		wg.Add(1)
 		go func(t sendTask) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
-			if err := s.wechat.SendPriceNotify(t.openID, t.currentStr, t.costStr, t.remark, t.player); err != nil {
+			if err := s.wechat.SendPriceNotifyWithContext(ctx, t.openID, t.currentStr, t.costStr, t.remark, t.player); err != nil {
 				slog.ErrorContext(ctx, "send player price notify failed",
 					slog.String("module", "price_notify"),
 					slog.Uint64("own_id", uint64(t.own.ID)),
@@ -181,6 +185,9 @@ func (s *PriceNotifyService) RunForPlayerIDs(ctx context.Context, playerIDs []ui
 		}(task)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	slog.InfoContext(ctx, "player price notify completed",
 		slog.String("module", "price_notify"),
 		slog.Int("success", int(successCount.Load())),
@@ -310,9 +317,13 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 		wg.Add(1)
 		go func(t itemSendTask) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-sem }()
-			if err := s.wechat.SendPriceNotifyForItem(t.openID, t.currentStr, t.costStr, t.remark, t.item); err != nil {
+			if err := s.wechat.SendPriceNotifyForItemWithContext(ctx, t.openID, t.currentStr, t.costStr, t.remark, t.item); err != nil {
 				slog.ErrorContext(ctx, "send item price notify failed",
 					slog.String("module", "price_notify"),
 					slog.Uint64("own_id", uint64(t.own.ID)),
@@ -341,6 +352,9 @@ func (s *PriceNotifyService) RunForItemIDs(ctx context.Context, itemIDs []uint) 
 		}(task)
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	slog.InfoContext(ctx, "item price notify completed",
 		slog.String("module", "price_notify"),
 		slog.Int("success", int(successCount.Load())),

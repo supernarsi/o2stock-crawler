@@ -2,8 +2,9 @@ package middleware
 
 import (
 	"net/http"
-	"o2stock-crawler/api"
 	"strings"
+
+	"o2stock-crawler/api"
 )
 
 // Route 定义路由和对应的处理器
@@ -58,8 +59,7 @@ func MethodCheck(allowedMethod string) Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if allowedMethod != "" && r.Method != allowedMethod {
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				writeJSON(w, api.Error(http.StatusMethodNotAllowed, "method not allowed"))
+				WriteJSONStatus(w, http.StatusMethodNotAllowed, api.Error(http.StatusMethodNotAllowed, "method not allowed"))
 				return
 			}
 			next(w, r)
@@ -132,9 +132,9 @@ func (r *Router) Apply(mux *http.ServeMux) {
 
 			// 如果没有匹配的方法，但有其他方法的路由存在
 			if len(allowedMethods) > 0 {
+				setCORSHeaders(w)
 				w.Header().Set("Allow", strings.Join(allowedMethods, ", "))
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				writeJSON(w, api.Error(http.StatusMethodNotAllowed, "method not allowed"))
+				WriteJSONStatus(w, http.StatusMethodNotAllowed, api.Error(http.StatusMethodNotAllowed, "method not allowed"))
 				return
 			}
 

@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
+
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/consts"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/dto"
 	"o2stock-crawler/internal/entity"
-	"time"
 
 	"gorm.io/gorm"
 )
@@ -21,7 +22,7 @@ type UserPlayerService struct {
 	ownRepo    *repositories.OwnRepository
 	playerRepo *repositories.PlayerRepository
 	itemRepo   *repositories.ItemRepository
-	favRepo    *repositories.FavRepository
+	favRepo    repositories.FavRepositoryInterface
 }
 
 // NewUserPlayerService 创建用户球员服务实例

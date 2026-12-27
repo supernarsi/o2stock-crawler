@@ -10,12 +10,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"o2stock-crawler/api"
-	"o2stock-crawler/internal/db"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"o2stock-crawler/api"
+	"o2stock-crawler/internal/db"
 )
 
 const (
@@ -24,71 +24,79 @@ const (
 	nonceExpiration       = 10 * time.Minute
 )
 
-// NonceCache prevents replay attacks by storing recent nonces.
-type NonceCache struct {
-	cache sync.Map
-	count atomic.Int64
+var (
+	errNonceReused = errors.New("nonce reused")
+	errNonceFull   = errors.New("nonce cache full")
+)
+
+type nonceEntry struct {
+	key   [sha256.Size]byte
+	added time.Time
 }
 
-func (c *NonceCache) Add(nonce string) {
-	if c.count.Load() >= maxNonceCacheEntries {
-		c.evictExpired(nonceExpiration)
-	}
-	if _, loaded := c.cache.LoadOrStore(nonce, time.Now()); !loaded {
-		c.count.Add(1)
+// NonceCache 在同一把锁内判重、限容、写入。固定长度键避免保留大请求头。
+type NonceCache struct {
+	mu    sync.Mutex
+	seen  map[[sha256.Size]byte]struct{}
+	queue []nonceEntry
+}
+
+// 按写入顺序淘汰，满载时只检查队首，不扫描所有活跃记录。调用方持锁。
+func (c *NonceCache) expire(now time.Time, ttl time.Duration) {
+	for len(c.queue) > 0 && now.Sub(c.queue[0].added) >= ttl {
+		delete(c.seen, c.queue[0].key)
+		c.queue = c.queue[1:]
 	}
 }
+
+func (c *NonceCache) tryAdd(nonce string) error {
+	key := sha256.Sum256([]byte(nonce))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	c.expire(now, nonceExpiration)
+	if _, ok := c.seen[key]; ok {
+		return errNonceReused
+	}
+	if len(c.seen) >= maxNonceCacheEntries {
+		return errNonceFull
+	}
+	if c.seen == nil {
+		c.seen = make(map[[sha256.Size]byte]struct{})
+	}
+	c.seen[key] = struct{}{}
+	c.queue = append(c.queue, nonceEntry{key: key, added: now})
+	return nil
+}
+
+func (c *NonceCache) Add(nonce string) { _ = c.tryAdd(nonce) }
 
 func (c *NonceCache) Exists(nonce string) bool {
-	v, ok := c.cache.Load(nonce)
-	if !ok {
-		return false
-	}
-	if t, ok := v.(time.Time); ok && time.Since(t) > nonceExpiration {
-		if _, deleted := c.cache.LoadAndDelete(nonce); deleted {
-			c.count.Add(-1)
-		}
-		return false
-	}
-	return true
+	key := sha256.Sum256([]byte(nonce))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire(time.Now(), nonceExpiration)
+	_, ok := c.seen[key]
+	return ok
 }
 
-func (c *NonceCache) evictExpired(expiration time.Duration) {
-	now := time.Now()
-	c.cache.Range(func(key, value any) bool {
-		if t, ok := value.(time.Time); ok && now.Sub(t) > expiration {
-			if _, deleted := c.cache.LoadAndDelete(key); deleted {
-				c.count.Add(-1)
-			}
-		}
-		return true
-	})
-}
-
-// Cleanup removes expired nonces periodically.
+// Cleanup 保留兼容入口。正常读写时已按需回收，无需后台协程。
 func (c *NonceCache) Cleanup(expiration time.Duration) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for range ticker.C {
-		c.evictExpired(expiration)
+		c.mu.Lock()
+		c.expire(time.Now(), expiration)
+		c.mu.Unlock()
 	}
 }
 
-var (
-	nonceCache       = &NonceCache{}
-	nonceCleanupOnce sync.Once
-)
-
-func ensureNonceCleanupStarted() {
-	nonceCleanupOnce.Do(func() {
-		go nonceCache.Cleanup(nonceExpiration)
-	})
+// SignatureMiddleware 创建一次，供同一服务的所有路由共用缓存。
+func SignatureMiddleware(cfg *db.Config) Middleware {
+	return signatureMiddleware(cfg, &NonceCache{})
 }
 
-// SignatureMiddleware creates a new signature verification middleware.
-func SignatureMiddleware(cfg *db.Config) Middleware {
-	ensureNonceCleanupStarted()
-
+func signatureMiddleware(cfg *db.Config, cache *NonceCache) Middleware {
 	return func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			if !cfg.EnableSignature {
@@ -116,8 +124,7 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 					slog.String("module", "signature"),
 					slog.String("path", r.URL.Path),
 				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Missing signature headers"))
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Missing signature headers"))
 				return
 			}
 
@@ -128,19 +135,17 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 					slog.String("module", "signature"),
 					slog.String("path", r.URL.Path),
 				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Invalid timestamp"))
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Invalid timestamp"))
 				return
 			}
 			now := time.Now().Unix()
-			if now-ts > 300 || ts-now > 300 { // +/- 5 minutes
+			if ts < now-300 || ts > now+300 { // +/- 5 minutes
 				slog.WarnContext(r.Context(), "signature verification failed: timestamp expired",
 					slog.String("module", "signature"),
 					slog.String("path", r.URL.Path),
 					slog.Int64("timestamp", ts),
 				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Timestamp expired"))
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Timestamp expired"))
 				return
 			}
 
@@ -150,21 +155,9 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 					slog.String("module", "signature"),
 					slog.String("path", r.URL.Path),
 				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Nonce too short"))
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Nonce too short"))
 				return
 			}
-			if nonceCache.Exists(nonce) {
-				slog.WarnContext(r.Context(), "signature verification failed: nonce reused",
-					slog.String("module", "signature"),
-					slog.String("path", r.URL.Path),
-				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Nonce reused"))
-				return
-			}
-			nonceCache.Add(nonce)
-
 			// 4. Read body with size limit
 			var bodyBytes []byte
 			if r.Body != nil {
@@ -177,8 +170,7 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 							slog.String("module", "signature"),
 							slog.String("path", r.URL.Path),
 						)
-						w.WriteHeader(http.StatusRequestEntityTooLarge)
-						writeJSON(w, api.Error(http.StatusRequestEntityTooLarge, "Request body too large"))
+						WriteJSONStatus(w, http.StatusRequestEntityTooLarge, api.Error(http.StatusRequestEntityTooLarge, "Request body too large"))
 						return
 					}
 					slog.ErrorContext(r.Context(), "signature verification failed: read body error",
@@ -186,8 +178,7 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 						slog.String("path", r.URL.Path),
 						slog.Any("err", err),
 					)
-					w.WriteHeader(http.StatusInternalServerError)
-					writeJSON(w, api.Error(http.StatusInternalServerError, "Failed to read body"))
+					WriteJSONStatus(w, http.StatusInternalServerError, api.Error(http.StatusInternalServerError, "Failed to read body"))
 					return
 				}
 				r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes)) // Restore body
@@ -209,11 +200,19 @@ func SignatureMiddleware(cfg *db.Config) Middleware {
 					slog.String("method", r.Method),
 					slog.String("path", r.URL.Path),
 				)
-				w.WriteHeader(http.StatusUnauthorized)
-				writeJSON(w, api.Error(http.StatusUnauthorized, "Invalid signature"))
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Invalid signature"))
 				return
 			}
 
+			// 只有通过验签的请求才占用缓存。不能淘汰仍在有效期内的 nonce。
+			if err := cache.tryAdd(nonce); err != nil {
+				if errors.Is(err, errNonceFull) {
+					WriteJSONStatus(w, http.StatusServiceUnavailable, api.Error(http.StatusServiceUnavailable, "Service temporarily unavailable"))
+					return
+				}
+				WriteJSONStatus(w, http.StatusUnauthorized, api.Error(http.StatusUnauthorized, "Nonce reused"))
+				return
+			}
 			next(w, r)
 		}
 	}

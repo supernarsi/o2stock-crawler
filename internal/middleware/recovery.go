@@ -17,11 +17,10 @@ func RecoveryMiddleware(next http.HandlerFunc) http.HandlerFunc {
 					slog.String("module", "http"),
 					slog.String("method", r.Method),
 					slog.String("path", r.URL.Path),
-					slog.Any("panic", rec),
+					slog.String("request_id", w.Header().Get(RequestIDHeader)),
 					slog.String("stack", string(debug.Stack())),
 				)
-				w.WriteHeader(http.StatusInternalServerError)
-				writeJSON(w, api.Error(http.StatusInternalServerError, "internal server error"))
+				WriteJSONStatus(w, http.StatusInternalServerError, api.Error(http.StatusInternalServerError, "internal server error"))
 			}
 		}()
 		next(w, r)

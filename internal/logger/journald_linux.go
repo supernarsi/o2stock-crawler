@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"time"
 )
 
 const defaultJournalSocketPath = "/run/systemd/journal/socket"
@@ -36,6 +37,9 @@ func (w *unixgramJournalWriter) WriteEntry(payload []byte) error {
 	defer w.mu.Unlock()
 	if w.conn == nil {
 		return errors.New("journald connection closed")
+	}
+	if err := w.conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		return err
 	}
 	_, err := w.conn.Write(payload)
 	return err

@@ -5,15 +5,16 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
+	"strings"
+	"time"
+
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/consts"
 	"o2stock-crawler/internal/db"
 	"o2stock-crawler/internal/db/repositories"
 	"o2stock-crawler/internal/dto"
 	"o2stock-crawler/internal/entity"
-	"strconv"
-	"strings"
-	"time"
 
 	jsoniter "github.com/json-iterator/go"
 	"gorm.io/gorm"
@@ -510,7 +511,7 @@ func (s *PlayersService) GetPlayerGameData(ctx context.Context, txPlayerID uint)
 	// 1. 查询赛季平均数据
 	seasonStats, err := statsRepo.GetSeasonStats(ctx, txPlayerID)
 	if err != nil {
-		fmt.Printf("GetPlayerSeasonStats error: %v\n", err)
+		slog.WarnContext(ctx, "GetPlayerSeasonStats failed", slog.String("module", "players"), slog.Any("err", err))
 	}
 
 	standard := &api.GameDataStandard{}
@@ -539,7 +540,7 @@ func (s *PlayersService) GetPlayerGameData(ctx context.Context, txPlayerID uint)
 	// 2. 查询最近 5 场比赛
 	gameStats, err := statsRepo.GetRecentGameStats(ctx, txPlayerID, 5)
 	if err != nil {
-		fmt.Printf("GetRecentPlayerGameStats error: %v\n", err)
+		slog.WarnContext(ctx, "GetRecentPlayerGameStats failed", slog.String("module", "players"), slog.Any("err", err))
 	}
 
 	nbaToday := []*api.GameDataNbaToday{}

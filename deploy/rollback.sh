@@ -25,7 +25,7 @@ usage() {
   --skip-restart      仅回滚软链，不重启 ${API_SERVICE_NAME}
   -h, --help          显示帮助信息
 
-不传 release_id 时默认回滚到按时间排序的上一版本。
+不传 release_id 时仅回滚到早于当前且已验证的完整版本。
 EOF
 }
 
@@ -50,6 +50,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+lock_release
+
 if [[ ! -d "$RELEASE_ROOT" ]]; then
   log_error "版本目录不存在: ${RELEASE_ROOT}"
   exit 1
@@ -62,7 +64,9 @@ fi
 
 RELEASES=()
 while IFS= read -r rel_name; do
-  [[ -n "$rel_name" ]] && RELEASES+=("$rel_name")
+  if [[ ! -f "$RELEASE_ROOT/$rel_name/.pending" ]] && complete_release "$RELEASE_ROOT/$rel_name"; then
+    RELEASES+=("$rel_name")
+  fi
 done < <(find "$RELEASE_ROOT" -mindepth 1 -maxdepth 1 -type d ! -name '.staging_*' -exec basename {} \; | sort -r)
 
 if [[ ${#RELEASES[@]} -eq 0 ]]; then
@@ -73,7 +77,9 @@ fi
 if [[ "$LIST_ONLY" == true ]]; then
   echo "可用版本列表 (${RELEASE_ROOT}):"
   for r in "${RELEASES[@]}"; do
-    if [[ "$r" == "$CURRENT_NAME" ]]; then
+    if [[ ! -f "$RELEASE_ROOT/$r/.verified" ]]; then
+      echo "    $r  (未验证，仅可显式指定)"
+    elif [[ "$r" == "$CURRENT_NAME" ]]; then
       echo "  * ${r}  (current)"
     else
       echo "    ${r}"
@@ -84,7 +90,7 @@ fi
 
 if [[ -z "$TARGET_RELEASE" ]]; then
   for r in "${RELEASES[@]}"; do
-    if [[ "$r" != "$CURRENT_NAME" ]]; then
+    if [[ "$r" < "$CURRENT_NAME" && -f "$RELEASE_ROOT/$r/.verified" ]]; then
       TARGET_RELEASE="$r"
       break
     fi
@@ -92,12 +98,12 @@ if [[ -z "$TARGET_RELEASE" ]]; then
 fi
 
 if [[ -z "$TARGET_RELEASE" ]]; then
-  log_error "没有可回滚的上一版本（当前仅有 ${CURRENT_NAME}）"
+  log_error "没有更早且验证通过的完整版本（当前 ${CURRENT_NAME}）"
   exit 1
 fi
 
 TARGET_DIR="${RELEASE_ROOT}/${TARGET_RELEASE}"
-if [[ ! -d "$TARGET_DIR" ]]; then
+if [[ ! "$TARGET_RELEASE" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$ || -L "$TARGET_DIR" || -f "$TARGET_DIR/.pending" ]] || ! complete_release "$TARGET_DIR"; then
   log_error "指定版本不存在: ${TARGET_DIR}"
   exit 1
 fi
@@ -108,20 +114,8 @@ if [[ "$TARGET_RELEASE" == "$CURRENT_NAME" ]]; then
 fi
 
 log_info "正在回滚: ${CURRENT_NAME:-<none>} -> ${TARGET_RELEASE}"
-atomic_symlink "$TARGET_DIR" "$CURRENT_LINK"
-
-for app in "${ALL_APPS[@]}"; do
-  if [[ -f "${TARGET_DIR}/${app}" ]]; then
-    atomic_symlink "current/${app}" "${DEPLOY_ROOT}/${app}"
-  fi
-done
-
-if [[ "$SKIP_RESTART" == false ]] && command -v systemctl >/dev/null 2>&1; then
-  if systemctl list-unit-files "${API_SERVICE_NAME}.service" --no-legend 2>/dev/null | grep -q "${API_SERVICE_NAME}"; then
-    log_info "重启服务 ${API_SERVICE_NAME}..."
-    systemctl restart "$API_SERVICE_NAME"
-    healthcheck_api "$ENV_FILE_PATH" 15
-  fi
-fi
+restart=true
+if [[ "$SKIP_RESTART" == true ]]; then restart=false; fi
+activate_release "$TARGET_DIR" "$restart" false rollback
 
 log_info "回滚完成，当前版本: ${TARGET_RELEASE}"

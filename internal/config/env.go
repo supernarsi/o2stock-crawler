@@ -38,7 +38,7 @@ func LoadEnv() (EnvLoadResult, error) {
 func loadEnvWithContext(explicitEnvFile, exePath, cwd, defaultDeployPath string) (EnvLoadResult, error) {
 	if explicit := strings.TrimSpace(explicitEnvFile); explicit != "" {
 		if err := godotenv.Load(explicit); err != nil {
-			return EnvLoadResult{}, fmt.Errorf("load ENV_FILE %q: %w", explicit, err)
+			return EnvLoadResult{}, fmt.Errorf("load ENV_FILE %q: %T", explicit, err)
 		}
 		return EnvLoadResult{Path: explicit, Source: "env_file"}, nil
 	}
@@ -72,7 +72,7 @@ func loadEnvWithContext(explicitEnvFile, exePath, cwd, defaultDeployPath string)
 			continue
 		}
 		if err := godotenv.Load(clean); err != nil {
-			return EnvLoadResult{}, fmt.Errorf("load env file %q: %w", clean, err)
+			return EnvLoadResult{}, fmt.Errorf("load env file %q: %T", clean, err)
 		}
 		return EnvLoadResult{Path: clean, Source: c.source}, nil
 	}

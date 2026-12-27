@@ -89,6 +89,9 @@ func runTask() error {
 		return fmt.Errorf("IPI 批量计算失败: %w", err)
 	}
 
+	if len(results) == 0 {
+		return fmt.Errorf("IPI 批次为空，保留上次成功时间，请核对赛季 %s 和数据完整性", ipiCfg.Season)
+	}
 	calculatedAt := time.Now()
 	if err := ipiRepo.SaveBatch(ctx, results, calculatedAt); err != nil {
 		return fmt.Errorf("写入 player_ipi 失败: %w", err)

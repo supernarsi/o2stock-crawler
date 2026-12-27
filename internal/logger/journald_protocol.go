@@ -135,6 +135,7 @@ func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []jo
 
 func appendJournalAttr(fields *[]journalField, groups []string, a slog.Attr) {
 	a.Value = a.Value.Resolve()
+	a = sanitizeAttr(groups, a)
 	if a.Equal(slog.Attr{}) {
 		return
 	}

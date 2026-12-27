@@ -31,15 +31,10 @@ func Logging(next http.HandlerFunc) http.HandlerFunc {
 		next(rec, r)
 		dur := time.Since(start)
 
-		reqURL := r.URL.Path
-		if r.URL.RawQuery != "" {
-			reqURL += "?" + r.URL.RawQuery
-		}
-
 		attrs := []slog.Attr{
 			slog.String("module", "http"),
 			slog.String("method", r.Method),
-			slog.String("path", reqURL),
+			slog.String("path", r.URL.Path),
 			slog.Int("status", rec.status),
 			slog.Int("bytes", rec.bytes),
 			slog.Int64("duration_ms", dur.Milliseconds()),

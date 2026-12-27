@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"o2stock-crawler/internal/config"
@@ -35,7 +34,7 @@ type Code2SessionResp struct {
 // Client 微信小程序 API 客户端（access_token 缓存 + 登录 + 订阅消息发送）
 type Client struct {
 	cfg       config.WechatConfig
-	mu        sync.Mutex
+	tokenLock chan struct{}
 	token     string
 	expiresAt time.Time
 	httpc     *http.Client
@@ -44,8 +43,9 @@ type Client struct {
 // NewClient 创建微信客户端
 func NewClient(cfg config.WechatConfig) *Client {
 	return &Client{
-		cfg:   cfg,
-		httpc: &http.Client{Timeout: 10 * time.Second},
+		cfg:       cfg,
+		tokenLock: make(chan struct{}, 1),
+		httpc:     &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -78,7 +78,7 @@ func (c *Client) Code2Session(ctx context.Context, code string) (*Code2SessionRe
 	}
 	resp, err := c.httpc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, logger.HTTPError(err)
 	}
 	defer resp.Body.Close()
 
@@ -96,15 +96,22 @@ func (c *Client) Code2Session(ctx context.Context, code string) (*Code2SessionRe
 		slog.Bool("has_unionid", result.UnionID != ""),
 	)
 	if result.ErrCode != 0 {
-		return nil, fmt.Errorf("wechat api error: %d %s", result.ErrCode, result.ErrMsg)
+		return nil, fmt.Errorf("wechat api error: %d", result.ErrCode)
 	}
 	return &result, nil
 }
 
 // getToken 获取 access_token（带缓存，提前 5 分钟刷新）
 func (c *Client) getToken(ctx context.Context) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	select {
+	case c.tokenLock <- struct{}{}:
+		defer func() { <-c.tokenLock }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 
 	if c.token != "" && time.Now().Before(c.expiresAt.Add(-5*time.Minute)) {
 		return c.token, nil
@@ -126,10 +133,13 @@ func (c *Client) getToken(ctx context.Context) (string, error) {
 	}
 	resp, err := c.httpc.Do(req)
 	if err != nil {
-		return "", err
+		return "", logger.HTTPError(err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("wechat token http status: %d", resp.StatusCode)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", err
@@ -139,7 +149,7 @@ func (c *Client) getToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if tr.ErrCode != 0 {
-		return "", fmt.Errorf("wechat token api: errcode=%d errmsg=%s", tr.ErrCode, tr.ErrMsg)
+		return "", fmt.Errorf("wechat token api: errcode=%d", tr.ErrCode)
 	}
 
 	c.token = tr.AccessToken
@@ -195,10 +205,13 @@ func (c *Client) SendSubscribeWithContext(ctx context.Context, openID, templateI
 
 	resp, err := c.httpc.Do(req)
 	if err != nil {
-		return err
+		return logger.HTTPError(err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("wechat subscribe http status: %d", resp.StatusCode)
+	}
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return err
@@ -208,7 +221,7 @@ func (c *Client) SendSubscribeWithContext(ctx context.Context, openID, templateI
 		return err
 	}
 	if sr.ErrCode != 0 {
-		return fmt.Errorf("wechat subscribe send: errcode=%d errmsg=%s", sr.ErrCode, sr.ErrMsg)
+		return fmt.Errorf("wechat subscribe send: errcode=%d", sr.ErrCode)
 	}
 	return nil
 }
@@ -216,6 +229,10 @@ func (c *Client) SendSubscribeWithContext(ctx context.Context, openID, templateI
 // SendPriceNotify 发送价格订阅通知（固定模板变量结构，球员）
 // templateID、page 若为空则使用 Client 配置中的默认值；如仍为空，使用内置默认值。
 func (c *Client) SendPriceNotify(openID, currentPrice, costPrice, remark string, player *entity.Player) error {
+	return c.SendPriceNotifyWithContext(context.Background(), openID, currentPrice, costPrice, remark, player)
+}
+
+func (c *Client) SendPriceNotifyWithContext(ctx context.Context, openID, currentPrice, costPrice, remark string, player *entity.Player) error {
 	if player == nil {
 		return fmt.Errorf("player is nil")
 	}
@@ -235,11 +252,15 @@ func (c *Client) SendPriceNotify(openID, currentPrice, costPrice, remark string,
 		"time5":   {Value: now},
 		"thing6":  {Value: remark},
 	}
-	return c.SendSubscribe(openID, templateID, page, data)
+	return c.SendSubscribeWithContext(ctx, openID, templateID, page, data)
 }
 
 // SendPriceNotifyForItem 发送道具价格订阅通知（与球员共用同一模板 id，thing2 为道具名称）
 func (c *Client) SendPriceNotifyForItem(openID, currentPrice, costPrice, remark string, item *entity.Item) error {
+	return c.SendPriceNotifyForItemWithContext(context.Background(), openID, currentPrice, costPrice, remark, item)
+}
+
+func (c *Client) SendPriceNotifyForItemWithContext(ctx context.Context, openID, currentPrice, costPrice, remark string, item *entity.Item) error {
 	if item == nil {
 		return fmt.Errorf("item is nil")
 	}
@@ -259,11 +280,15 @@ func (c *Client) SendPriceNotifyForItem(openID, currentPrice, costPrice, remark 
 		"time5":   {Value: now},
 		"thing6":  {Value: remark},
 	}
-	return c.SendSubscribe(openID, templateID, page, data)
+	return c.SendSubscribeWithContext(ctx, openID, templateID, page, data)
 }
 
 // SendLineupNotify 发送阵容推荐订阅通知
 func (c *Client) SendLineupNotify(openID, templateID, page string, totalPower float64) error {
+	return c.SendLineupNotifyWithContext(context.Background(), openID, templateID, page, totalPower)
+}
+
+func (c *Client) SendLineupNotifyWithContext(ctx context.Context, openID, templateID, page string, totalPower float64) error {
 	if templateID == "" {
 		return fmt.Errorf("lineup subscribe template id is empty")
 	}
@@ -278,12 +303,12 @@ func (c *Client) SendLineupNotify(openID, templateID, page string, totalPower fl
 		"thing3": {Value: fmt.Sprintf("预测战力：%.0f", totalPower) + "\n点击查看推荐阵容明细"},
 	}
 
-	slog.Debug("sending lineup notify",
+	slog.DebugContext(ctx, "sending lineup notify",
 		slog.String("module", "wechat"),
 		slog.String("openid_masked", logger.MaskSecret(openID)),
 		slog.String("template_id", templateID),
-		slog.String("page", page),
+
 		slog.Float64("total_power", totalPower),
 	)
-	return c.SendSubscribe(openID, templateID, page, data)
+	return c.SendSubscribeWithContext(ctx, openID, templateID, page, data)
 }

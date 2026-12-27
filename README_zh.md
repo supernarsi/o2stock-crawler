@@ -49,7 +49,7 @@ deploy/                     # 服务器构建、版本化发版、回滚脚本�
 
 ```bash
 cp .env.example .env
-# 按需填写数据库连接、OL2 接口、微信与密钥配置
+# 填写数据库连接、OL2 接口和微信配置。非调试模式须替换 JWT_SECRET 和启用签名时的 SIGNATURE_SECRET
 ```
 
 ### 2. 安装依赖并运行
@@ -57,7 +57,7 @@ cp .env.example .env
 ```bash
 go mod tidy
 
-# 启动 API 服务（默认监听 API_ADDR，默认 :8080）
+# 启动 API 服务（API_ADDR 默认 127.0.0.1:8080）
 go run ./cmd/o2stock-api
 
 # 抓取 OL2 球员与道具数据（一次性 / 仅道具 / 循环模式）
@@ -85,7 +85,9 @@ go run ./cmd/o2stock-player-extra sync
 ```bash
 gofmt -w .
 go vet ./...
-go test -short ./...
+go test ./...
+go test -race -shuffle=on -count=3 ./...
+bash deploy/release_test.sh
 ```
 
 ## 日志系统（`journalctl`）

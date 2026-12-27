@@ -69,7 +69,7 @@ func (a *API) ItemOut() http.HandlerFunc {
 
 		var req api.ItemOutReq
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body: " + err.Error()}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body"}
 		}
 
 		if req.OwnID == 0 {
@@ -142,7 +142,7 @@ func (a *API) ItemPriceNotify() http.HandlerFunc {
 
 		var req api.ItemPriceNotifyReq
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body: " + err.Error()}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body"}
 		}
 		if req.ItemID == 0 {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "missing item_id"}
@@ -181,7 +181,7 @@ func (a *API) FavItem() http.HandlerFunc {
 			ItemID uint `json:"item_id"`
 		}
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body: " + err.Error()}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body"}
 		}
 
 		if req.ItemID == 0 {
@@ -220,7 +220,7 @@ func (a *API) UnFavItem() http.HandlerFunc {
 			ItemID uint `json:"item_id"`
 		}
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body: " + err.Error()}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body"}
 		}
 
 		if req.ItemID == 0 {

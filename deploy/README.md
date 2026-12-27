@@ -21,7 +21,7 @@
 ├── nba-lineup -> current/nba-lineup
 ├── backup/                                # 首次迁移前自动备份的旧实体二进制
 └── release/
-    └── v1.2.1_20261227_120000_afbc23f/    # 不可变版本目录（默认自动保留最近 5 个版本）
+    └── 20261227_120000_000000_v1.2.1_afbc23f/    # 不可变版本目录（默认自动保留最近 5 个版本）
         ├── o2stock-api
         ├── o2stock-crawler-ol2
         ├── o2stock-crawler-tx
@@ -49,7 +49,7 @@
 
 ```bash
 cd /data/www/o2stock-crawler
-git pull origin main
+git pull --ff-only
 ```
 
 ### 第 2 步：核对生产配置文件 `/app/o2stock/.env`
@@ -76,11 +76,11 @@ sudo ./deploy/deploy.sh -f --sync-systemd
 ```
 
 该命令会自动完成：
-1. 备份 `/app/o2stock/` 原有旧实体二进制至 `/app/o2stock/backup/pre_release_<时间戳>/`
-2. 构建全部 6 个程序到 `/app/o2stock/release/<ver>/`
+1. 构建全部 6 个程序到 `/app/o2stock/release/<ver>/`
+2. 备份 `/app/o2stock/` 原有旧实体二进制至 `/app/o2stock/backup/pre_release_<随机后缀>/`
 3. 原子切换 `/app/o2stock/current` 及顶层兼容软链 `/app/o2stock/<app>`
 4. 更新 `/etc/systemd/system/o2stock-api.service` 并 `systemctl daemon-reload`
-5. 重启 `o2stock-api` 并自动探测 `/healthz`（失败自动回滚并打印最近 50 行 `journalctl` 日志）
+5. 重启 `o2stock-api` 并自动探测 `/healthz`（同步、重启或探活失败会恢复切换前的版本、兼容路径及本次更改的 unit，请通过 journalctl 查看详情）
 
 ### 第 4 步（可选，整机仅配一次）：检查 `/etc/systemd/journald.conf`
 
@@ -127,6 +127,14 @@ journalctl -u o2stock-api -n 30 --no-pager
 
 ## 三、日常发版与回滚命令
 
+### 版本选择与失败恢复
+
+- 初次部署必须全量构建。单组件发布会复用其余二进制，只有六个组件都可执行时才允许切换。默认使用目标分支跟踪的 Git 远程，可用 `DEPLOY_GIT_REMOTE` 覆盖。
+- 自动发版按当前版本各组件的提交判断是否需要构建。失败时下次会重试。人工回滚后，同一提交暂停自动发布，出现新提交或用 `-f` 强制发布即可恢复。
+- 默认回滚只选择早于当前且有 `.verified` 标记的完整版本。旧版目录及 `--skip-restart` 生成的未验证版本只能显式指定。首次发布没有可回滚的历史目录时，失败会自动还原旧程序和软链。
+- 正常发布 API 需要 systemctl 及 curl 或 wget。仅更新文件可显式使用 `--skip-restart`。部署与回滚共用一把锁。可在源码目录运行 `bash deploy/release_test.sh` 离线验证故障路径。
+- API 默认监听 `127.0.0.1:8080`。非调试模式下，默认或示例 JWT 密钥会阻止启动，启用签名时签名密钥也需替换。上线前按实际赛季设置 `NBA_SEASON`，只在分析赛季需要单独指定时设置 `IPI_SEASON`。两者都省略时沿用 `2025-26`。
+
 ### 日常发版
 
 ```bash
@@ -157,7 +165,7 @@ sudo systemctl restart o2stock-api
 sudo /data/www/o2stock-crawler/deploy/rollback.sh
 
 # 回滚到指定版本
-sudo /data/www/o2stock-crawler/deploy/rollback.sh v1.2.1_20261227_120000_afbc23f
+sudo /data/www/o2stock-crawler/deploy/rollback.sh 20261227_120000_000000_v1.2.1_afbc23f
 ```
 
 ---

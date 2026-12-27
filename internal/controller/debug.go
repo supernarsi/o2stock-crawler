@@ -42,7 +42,7 @@ func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 		ctx := r.Context()
 		var req api.DebugSendPlayerBreakEvenNotifyReq
 		if err := middleware.DecodeJSONBody(r, &req); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body: " + err.Error()}
+			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "invalid request body"}
 		}
 		if req.UID == 0 {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "missing uid"}
@@ -63,7 +63,8 @@ func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 
 		user, err := userRepo.GetByID(ctx, req.UID)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "debug notify query user failed", slog.String("module", "debug"), slog.Any("err", err))
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "debug notification failed"}
 		}
 		if user == nil || user.WxOpenID == "" {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "user wx_openid missing"}
@@ -71,7 +72,8 @@ func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 
 		player, err := playerRepo.GetByID(ctx, req.PlayerID)
 		if err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "debug notify query player failed", slog.String("module", "debug"), slog.Any("err", err))
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "debug notification failed"}
 		}
 		if player == nil {
 			return nil, &middleware.APIError{Status: http.StatusBadRequest, Code: http.StatusBadRequest, Msg: "player not found"}
@@ -88,14 +90,15 @@ func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 			costAvg = float64(own.BuyPrice) / float64(own.BuyCount)
 		}
 
-		if err := wc.SendPriceNotify(
+		if err := wc.SendPriceNotifyWithContext(ctx,
 			user.WxOpenID,
 			fmt.Sprintf("%d", player.PriceStandard),
 			fmt.Sprintf("%.0f", costAvg),
 			"球员已达到回本价格",
 			player,
 		); err != nil {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+			slog.ErrorContext(ctx, "debug notify send message failed", slog.String("module", "debug"), slog.Any("err", err))
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "debug notification failed"}
 		}
 
 		return nil, nil
