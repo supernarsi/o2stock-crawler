@@ -82,10 +82,34 @@ func newStreamHandler(cfg Config, w *os.File) slog.Handler {
 		Level:     cfg.Level,
 		AddSource: cfg.AddSource,
 	}
+	var base slog.Handler
 	if cfg.Format == FormatJSON {
-		return slog.NewJSONHandler(w, opts)
+		base = slog.NewJSONHandler(w, opts)
+	} else {
+		base = slog.NewTextHandler(w, opts)
 	}
-	return slog.NewTextHandler(w, opts)
+	return &contextAttrHandler{Handler: base}
+}
+
+// contextAttrHandler 在 stdout/stderr 模式下也自动注入 context 中的 request_id。
+type contextAttrHandler struct {
+	slog.Handler
+}
+
+func (h *contextAttrHandler) Handle(ctx context.Context, r slog.Record) error {
+	if reqID := RequestIDFromContext(ctx); reqID != "" {
+		r = r.Clone()
+		r.AddAttrs(slog.String("request_id", reqID))
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h *contextAttrHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &contextAttrHandler{Handler: h.Handler.WithAttrs(attrs)}
+}
+
+func (h *contextAttrHandler) WithGroup(name string) slog.Handler {
+	return &contextAttrHandler{Handler: h.Handler.WithGroup(name)}
 }
 
 func isTerminal(f *os.File) bool {

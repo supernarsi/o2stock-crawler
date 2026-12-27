@@ -121,3 +121,36 @@ func TestMaskSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestJournaldHandler_WithGroupBeforeWithAttrs(t *testing.T) {
+	mw := &memoryJournalWriter{}
+	h := newJournaldHandler(mw, Config{App: "o2stock-api", Level: slog.LevelDebug})
+	l := slog.New(h.WithGroup("http").WithAttrs([]slog.Attr{slog.String("method", "POST")}))
+	l.Info("grouped attr")
+
+	if len(mw.entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(mw.entries))
+	}
+	if !strings.Contains(string(mw.entries[0]), "HTTP_METHOD=POST\n") {
+		t.Fatalf("expected HTTP_METHOD=POST in payload, got:\n%s", string(mw.entries[0]))
+	}
+}
+
+func TestTruncateUTF8_PreservesValidRuneBoundary(t *testing.T) {
+	s := "中文测试字符串"
+	got := truncateUTF8(s, 7) // 每个中文 3 字节，7 字节应退回到 6 字节（"中文"）
+	if got != "中文" {
+		t.Fatalf("truncateUTF8(%q, 7) = %q, want %q", s, got, "中文")
+	}
+}
+
+func TestContextAttrHandler_InjectsRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	h := &contextAttrHandler{Handler: slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})}
+	l := slog.New(h)
+	ctx := WithRequestID(context.Background(), "req-abc")
+	l.InfoContext(ctx, "hello")
+	if !strings.Contains(buf.String(), "request_id=req-abc") {
+		t.Fatalf("expected request_id in stdout log, got: %s", buf.String())
+	}
+}

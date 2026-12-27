@@ -25,17 +25,14 @@ func main() {
 		fmt.Printf("%s %s\n", appName, version.String())
 		return
 	}
-	if err := run(); err != nil {
-		slog.Error("player-extra exited with error", slog.Any("err", err))
-		os.Exit(1)
-	}
+	os.Exit(run())
 }
 
-func run() error {
+func run() int {
 	args := os.Args[1:]
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		printUsage()
-		return nil
+		return 0
 	}
 
 	envRes, envErr := config.LoadEnv()
@@ -46,7 +43,8 @@ func run() error {
 		slog.Warn("init journald logger failed, using stdout", slog.Any("err", logErr))
 	}
 	if envErr != nil {
-		return fmt.Errorf("加载环境变量文件失败: %w", envErr)
+		slog.Error("加载环境变量文件失败", slog.Any("err", envErr))
+		return 1
 	}
 	slog.Info("starting task",
 		slog.String("version", version.String()),
@@ -54,6 +52,15 @@ func run() error {
 		slog.String("env_source", envRes.Source),
 		slog.String("log_sink", sink),
 	)
+
+	if err := runTask(args); err != nil {
+		slog.Error("player-extra exited with error", slog.Any("err", err))
+		return 1
+	}
+	return 0
+}
+
+func runTask(args []string) error {
 
 	dbCfg, err := db.LoadConfigFromEnv()
 	if err != nil {

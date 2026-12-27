@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -33,7 +34,7 @@ type journaldHandler struct {
 	version   string
 	level     slog.Level
 	addSource bool
-	attrs     []slog.Attr
+	preFields []journalField
 	groups    []string
 	fallback  io.Writer
 }
@@ -58,9 +59,11 @@ func (h *journaldHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		return h
 	}
 	clone := *h
-	clone.attrs = make([]slog.Attr, 0, len(h.attrs)+len(attrs))
-	clone.attrs = append(clone.attrs, h.attrs...)
-	clone.attrs = append(clone.attrs, attrs...)
+	clone.preFields = make([]journalField, len(h.preFields), len(h.preFields)+len(attrs))
+	copy(clone.preFields, h.preFields)
+	for _, a := range attrs {
+		appendJournalAttr(&clone.preFields, h.groups, a)
+	}
 	return &clone
 }
 
@@ -94,7 +97,7 @@ type journalField struct {
 }
 
 func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []journalField {
-	fields := make([]journalField, 0, 12+len(h.attrs)+r.NumAttrs())
+	fields := make([]journalField, 0, 12+len(h.preFields)+r.NumAttrs())
 	fields = append(fields,
 		journalField{key: "MESSAGE", value: r.Message},
 		journalField{key: "PRIORITY", value: strconv.Itoa(slogLevelToSyslogPriority(r.Level))},
@@ -122,14 +125,9 @@ func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []jo
 		}
 	}
 
-	appendAttrs := func(prefix []string, a slog.Attr) {
-		appendJournalAttr(&fields, prefix, a)
-	}
-	for _, a := range h.attrs {
-		appendAttrs(nil, a)
-	}
+	fields = append(fields, h.preFields...)
 	r.Attrs(func(a slog.Attr) bool {
-		appendAttrs(h.groups, a)
+		appendJournalAttr(&fields, h.groups, a)
 		return true
 	})
 	return fields
@@ -245,7 +243,7 @@ func encodeJournalFields(fields []journalField, maxBytes int) []byte {
 	for _, f := range fields {
 		val := f.value
 		if f.key == "MESSAGE" && len(val) > maxJournalMessageBytes {
-			val = val[:maxJournalMessageBytes] + "...[truncated]"
+			val = truncateUTF8(val, maxJournalMessageBytes) + "...[truncated]"
 			truncated = true
 		}
 
@@ -255,7 +253,7 @@ func encodeJournalFields(fields []journalField, maxBytes int) []byte {
 			if f.key == "MESSAGE" && maxBytes > 64 {
 				allowed := maxBytes - 64
 				if len(val) > allowed {
-					val = val[:allowed]
+					val = truncateUTF8(val, allowed)
 				}
 				entry = encodeSingleField(f.key, val)
 				buf.Write(entry)
@@ -270,6 +268,17 @@ func encodeJournalFields(fields []journalField, maxBytes int) []byte {
 		buf.WriteString("TRUNCATED=1\n")
 	}
 	return buf.Bytes()
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes || maxBytes <= 0 {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func encodeSingleField(key, val string) []byte {

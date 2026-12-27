@@ -1,9 +1,10 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
-	"os"
 
 	"o2stock-crawler/api"
 	"o2stock-crawler/internal/config"
@@ -31,7 +32,7 @@ func (a *API) Test() http.HandlerFunc {
 // - 要求请求头 x-debug 等于配置文件中的 SIGNATURE_DEBUG_KEY（否则 401；也可触发签名中间件 debug bypass）
 func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 	return middleware.API(func(r *http.Request) (any, *middleware.APIError) {
-		if os.Getenv("DEBUG") != "true" {
+		if a.cfg == nil || !a.cfg.Debug {
 			return nil, &middleware.APIError{Status: http.StatusNotFound, Code: http.StatusNotFound, Msg: "not found"}
 		}
 		if a.cfg.SignatureDebugKey == "" || r.Header.Get("x-debug") != a.cfg.SignatureDebugKey {
@@ -79,8 +80,9 @@ func (a *API) DebugSendPlayerBreakEvenNotify() http.HandlerFunc {
 		// 固定推送“回本信息”：amount4=当前身价（price_standard），amount3=成本均价（优先取持仓成本）
 		costAvg := float64(0)
 		own, err := ownRepo.GetLatestActiveByUserAndGoods(ctx, req.UID, req.PlayerID, consts.OwnGoodsPlayer)
-		if err != nil && err != gorm.ErrRecordNotFound {
-			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: err.Error()}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.ErrorContext(ctx, "debug notify query own failed", slog.String("module", "debug"), slog.Any("err", err))
+			return nil, &middleware.APIError{Status: http.StatusInternalServerError, Code: http.StatusInternalServerError, Msg: "query own failed"}
 		}
 		if own != nil && own.BuyCount > 0 {
 			costAvg = float64(own.BuyPrice) / float64(own.BuyCount)

@@ -151,7 +151,8 @@ if [[ -f "${PROJECT_DIR}/VERSION" ]]; then
 fi
 SHORT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
-RELEASE_ID="v${APP_VERSION}_${TIMESTAMP}_${SHORT_SHA}"
+# 时间戳置前，确保 release 目录按字典序倒排始终严格等价于时间倒排
+RELEASE_ID="${TIMESTAMP}_v${APP_VERSION}_${SHORT_SHA}"
 STAGING_DIR="${RELEASE_ROOT}/.staging_${RELEASE_ID}"
 RELEASE_DIR="${RELEASE_ROOT}/${RELEASE_ID}"
 
@@ -252,6 +253,8 @@ if [[ "$NEED_RESTART_API" == true && "$SKIP_RESTART" == false ]]; then
         atomic_symlink "$PREV_TARGET" "$CURRENT_LINK"
         systemctl restart "$API_SERVICE_NAME" || true
         healthcheck_api "$ENV_FILE_PATH" 15 || log_error "回滚后探活仍失败，请立即人工介入！"
+      elif [[ -n "$LEGACY_BACKUP_DIR" ]]; then
+        log_warn "本次为首次迁移，原旧版二进制已备份于: ${LEGACY_BACKUP_DIR}"
       fi
       exit 1
     fi

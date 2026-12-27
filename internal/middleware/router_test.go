@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"bytes"
+	"context"
 	stdjson "encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -62,5 +64,21 @@ func TestRecoveryMiddleware_CatchesPanic(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("expected status 500, got %d", w.Code)
+	}
+}
+
+func TestMustGetClient_ReturnsZeroStructWhenMissing(t *testing.T) {
+	c := MustGetClient(context.Background())
+	if c == nil {
+		t.Fatal("expected non-nil zero Client when absent from context")
+	}
+}
+
+func TestDecodeJSONBody_RejectsOversizePayload(t *testing.T) {
+	huge := bytes.Repeat([]byte("a"), maxJSONBodyBytes+10)
+	req := httptest.NewRequest(http.MethodPost, "/test", bytes.NewReader(huge))
+	var out map[string]any
+	if err := DecodeJSONBody(req, &out); err == nil {
+		t.Fatal("expected error for oversize JSON body")
 	}
 }

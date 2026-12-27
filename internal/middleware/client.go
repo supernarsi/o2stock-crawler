@@ -45,7 +45,10 @@ func GetClientFromContext(ctx context.Context) (*Client, bool) {
 
 // MustGetClient 从 Context 获取 Client，不存在时返回零值（便于 controller 安全使用）
 func MustGetClient(ctx context.Context) *Client {
-	c, _ := GetClientFromContext(ctx)
+	c, ok := GetClientFromContext(ctx)
+	if !ok || c == nil {
+		return &Client{}
+	}
 	return c
 }
 

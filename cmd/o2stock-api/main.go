@@ -26,13 +26,10 @@ func main() {
 		fmt.Printf("%s %s\n", appName, version.String())
 		return
 	}
-	if err := run(); err != nil {
-		slog.Error("api service exited with error", slog.Any("err", err))
-		os.Exit(1)
-	}
+	os.Exit(run())
 }
 
-func run() error {
+func run() int {
 	envRes, envErr := config.LoadEnv()
 	cleanup, sink, logErr := logger.Init(logger.LoadConfigFromEnv(appName, version.Version))
 	defer cleanup()
@@ -41,7 +38,8 @@ func run() error {
 		slog.Warn("init journald logger failed, using stdout", slog.Any("err", logErr))
 	}
 	if envErr != nil {
-		return fmt.Errorf("load env: %w", envErr)
+		slog.Error("load env failed", slog.Any("err", envErr))
+		return 1
 	}
 	slog.Info("starting service",
 		slog.String("version", version.String()),
@@ -49,6 +47,15 @@ func run() error {
 		slog.String("env_source", envRes.Source),
 		slog.String("log_sink", sink),
 	)
+
+	if err := runServer(); err != nil {
+		slog.Error("api service exited with error", slog.Any("err", err))
+		return 1
+	}
+	return 0
+}
+
+func runServer() error {
 
 	dbCfg, err := db.LoadConfigFromEnv()
 	if err != nil {
@@ -86,7 +93,6 @@ func run() error {
 	// 创建路由器并注册路由
 	// 公开接口使用 OptionalMiddleware，以便在有 Token 时获取用户信息
 	router := middleware.NewRouter(append(globalMiddlewares, authCtl.OptionalMiddleware)...)
-	router.RegisterAPI("/healthz", apiCtl.Healthz(), "") // 允许所有方法
 
 	// --- 公开接口 --- //
 	router.RegisterAPI("/login", authCtl.Login(), http.MethodPost)
@@ -129,6 +135,7 @@ func run() error {
 
 	// 监控与测试接口，不需要任何鉴权/签名等中间件，直接挂在 mux 上
 	mux.HandleFunc("/", middleware.RecoveryMiddleware(apiCtl.Test()))
+	mux.HandleFunc("/healthz", middleware.RecoveryMiddleware(middleware.CORS(apiCtl.Healthz())))
 	mux.HandleFunc("/crawler/healthz", middleware.RecoveryMiddleware(apiCtl.CrawlerHealthz()))
 
 	router.Apply(mux)

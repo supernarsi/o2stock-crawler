@@ -24,13 +24,10 @@ func main() {
 		fmt.Printf("%s %s\n", appName, version.String())
 		return
 	}
-	if err := run(); err != nil {
-		slog.Error("player-ipi exited with error", slog.Any("err", err))
-		os.Exit(1)
-	}
+	os.Exit(run())
 }
 
-func run() error {
+func run() int {
 	envRes, envErr := config.LoadEnv()
 	cleanup, sink, logErr := logger.Init(logger.LoadConfigFromEnv(appName, version.Version))
 	defer cleanup()
@@ -39,7 +36,8 @@ func run() error {
 		slog.Warn("init journald logger failed, using stdout", slog.Any("err", logErr))
 	}
 	if envErr != nil {
-		return fmt.Errorf("加载环境变量文件失败: %w", envErr)
+		slog.Error("加载环境变量文件失败", slog.Any("err", envErr))
+		return 1
 	}
 	slog.Info("starting task",
 		slog.String("version", version.String()),
@@ -47,6 +45,15 @@ func run() error {
 		slog.String("env_source", envRes.Source),
 		slog.String("log_sink", sink),
 	)
+
+	if err := runTask(); err != nil {
+		slog.Error("player-ipi exited with error", slog.Any("err", err))
+		return 1
+	}
+	return 0
+}
+
+func runTask() error {
 
 	dbCfg, err := db.LoadConfigFromEnv()
 	if err != nil {

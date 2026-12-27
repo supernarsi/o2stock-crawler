@@ -62,7 +62,7 @@ atomic_symlink() {
   ln -sfn "$target" "$link_path"
 }
 
-# 安全读取 .env 中指定 KEY 的值（不 source 执行，避免副作用）
+# 安全读取 .env 中指定 KEY 的值（不 source 执行，避免副作用；兼容 CRLF 与行尾空白）
 read_env_value() {
   local env_file="$1"
   local key="$2"
@@ -71,6 +71,11 @@ read_env_value() {
   line="$(grep -E "^[[:space:]]*${key}=" "$env_file" | tail -n 1 || true)"
   [[ -n "$line" ]] || return 0
   local val="${line#*=}"
+  val="${val%$'\r'}"
+  val="${val%%#*}"
+  # 去除首尾空白
+  val="${val#"${val%%[![:space:]]*}"}"
+  val="${val%"${val##*[![:space:]]}"}"
   val="${val%\"}"
   val="${val#\"}"
   val="${val%\'}"
