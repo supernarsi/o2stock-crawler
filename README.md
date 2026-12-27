@@ -88,11 +88,14 @@ journalctl -t o2stock-crawler-ol2 --since today
 
 ## Build & Deployment
 
-Production binaries are deployed under `/app/o2stock/` with runtime config at `/app/o2stock/.env`, immutable releases under `/app/o2stock/release/`, and atomic cutover via `/app/o2stock/current`:
+Production binaries are deployed under `/app/o2stock/` with runtime config at `/app/o2stock/configs/.env`, immutable releases under `/app/o2stock/release/`, and atomic cutover via `/app/o2stock/current`:
 
 ```bash
 # Local build to ./dist (never embeds .env secrets)
 ./deploy/build.sh
+
+# First migration to configs/.env after updating the checkout
+sudo ./deploy/deploy.sh -f --sync-systemd
 
 # Server one-click versioned deploy with healthcheck & auto-rollback
 sudo ./deploy/deploy.sh -f

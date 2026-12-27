@@ -2,7 +2,7 @@
 #
 # 说明：
 # 1. 所有二进制均已统一指向 /app/o2stock/current/<app>（同时保留 /app/o2stock/<app> 兼容软链）
-# 2. 程序启动时自动识别 /app/o2stock/release/* 并加载 /app/o2stock/.env，无需手动 cd 或传 ENV_FILE
+# 2. 程序启动时自动识别 /app/o2stock/release/* 并加载 /app/o2stock/configs/.env，无需手动 cd 或传 ENV_FILE
 # 3. 日志默认直写 systemd journald，无需重定向到零散日志文件，可直接通过 journalctl -t <app> 查看
 
 SHELL=/bin/bash

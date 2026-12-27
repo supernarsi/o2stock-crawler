@@ -10,7 +10,9 @@ DEPLOY_ROOT="${DEPLOY_ROOT:-/app/o2stock}"
 RELEASE_ROOT="${DEPLOY_ROOT}/release"
 CURRENT_LINK="${DEPLOY_ROOT}/current"
 BACKUP_ROOT="${DEPLOY_ROOT}/backup"
-ENV_FILE_PATH="${DEPLOY_ROOT}/.env"
+CONFIG_DIR="${DEPLOY_ROOT}/configs"
+ENV_FILE_PATH="${CONFIG_DIR}/.env"
+LEGACY_ENV_FILE="${DEPLOY_ROOT}/.env"
 API_SERVICE_NAME="${API_SERVICE_NAME:-o2stock-api}"
 KEEP_RELEASES="${KEEP_RELEASES:-5}"
 
@@ -33,6 +35,41 @@ log_warn() {
 
 log_error() {
   printf '[%s] [ERROR] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2
+}
+
+# 首次迁移优先使用旧生产配置。保留原件供旧版本回滚，不覆盖已有配置。
+prepare_deploy_env() {
+  local src tmp
+  mkdir -p "$CONFIG_DIR"
+  if [[ -f "$ENV_FILE_PATH" ]]; then
+    return 0
+  fi
+  if [[ -e "$ENV_FILE_PATH" || -L "$ENV_FILE_PATH" ]]; then
+    log_error "配置路径异常: $ENV_FILE_PATH"
+    return 1
+  fi
+  if [[ -f "$LEGACY_ENV_FILE" ]]; then
+    src="$LEGACY_ENV_FILE"
+  elif [[ -f "$PROJECT_DIR/.env" ]]; then
+    src="$PROJECT_DIR/.env"
+  else
+    log_error "请先基于 .env.example 创建 $ENV_FILE_PATH 并设置权限 600"
+    return 1
+  fi
+
+  # 在同一目录准备好完整文件，再以硬链接发布，目标已存在时不会覆盖。
+  tmp="$(mktemp "$CONFIG_DIR/.env.XXXXXXXX")"
+  if ! install -m 0600 "$src" "$tmp" || ! ln "$tmp" "$ENV_FILE_PATH"; then
+    rm -f "$tmp"
+    log_error "初始化 $ENV_FILE_PATH 失败"
+    return 1
+  fi
+  rm -f "$tmp"
+  log_info "已从 $src 初始化 ${ENV_FILE_PATH}（权限 600）"
+}
+
+uses_legacy_unit() {
+  [[ -f "$UNIT_DST" ]] && grep -Eq '^[[:space:]]*EnvironmentFile[[:space:]]*=[[:space:]]*-?/app/o2stock/\.env[[:space:]]*$' "$UNIT_DST"
 }
 
 is_valid_app() {
@@ -85,8 +122,10 @@ read_env_value() {
 
 # 探测 o2stock-api /healthz 就绪状态
 healthcheck_api() {
-  local env_file="$1"
-  local timeout_sec="${2:-15}"
+  local env_file="$ENV_FILE_PATH"
+  # 迁移失败恢复旧 unit 或迁移前手动回滚时，探测旧服务的实际端口。
+  if uses_legacy_unit; then env_file="$LEGACY_ENV_FILE"; fi
+  local timeout_sec="${1:-15}"
   local addr host port url
   addr="$(read_env_value "$env_file" "API_ADDR")"
   [[ -n "$addr" ]] || addr="127.0.0.1:8080"
@@ -212,7 +251,7 @@ restore_release() {
   fi
   if [[ "$restart_attempted" == true && "$had_unit" == true ]]; then
     if [[ "$was_active" == true ]]; then
-      systemctl restart "$API_SERVICE_NAME" && healthcheck_api "$ENV_FILE_PATH" 15 || failed=1
+      systemctl restart "$API_SERVICE_NAME" && healthcheck_api 15 || failed=1
     else
       systemctl stop "$API_SERVICE_NAME" || failed=1
     fi
@@ -282,7 +321,7 @@ activate_release() (
   if [[ "$restart" == true ]]; then
     restart_attempted=true
     systemctl restart "$API_SERVICE_NAME"
-    healthcheck_api "$ENV_FILE_PATH" 15
+    healthcheck_api 15
     verified=true
   fi
   if [[ "$mode" == rollback ]]; then

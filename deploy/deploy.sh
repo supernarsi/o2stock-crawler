@@ -2,7 +2,7 @@
 # deploy/deploy.sh - 服务器一键版本化发版脚本
 #
 # 目录规范:
-#   /app/o2stock/.env                        运行时配置（独立于版本，绝不覆盖）
+#   /app/o2stock/configs/.env                运行时配置（独立于版本，绝不覆盖）
 #   /app/o2stock/release/<version_id>/       不可变历史版本目录
 #   /app/o2stock/current -> release/<ver>    原子软链，指向当前生效版本
 #   /app/o2stock/<app>   -> current/<app>    顶层兼容软链（保障旧 crontab/unit 零改动过渡）
@@ -89,25 +89,17 @@ cd "$PROJECT_DIR"
 
 log_info "=== 开始发版流程 (project=${PROJECT_DIR}, target=${DEPLOY_ROOT}) ==="
 
-# 1. 初始化目录并检查 /app/o2stock/.env
+# 1. 初始化目录并检查 /app/o2stock/configs/.env
 mkdir -p "$DEPLOY_ROOT" "$RELEASE_ROOT" "$BACKUP_ROOT"
 
-if [[ ! -f "$ENV_FILE_PATH" ]]; then
-  if [[ -f "${PROJECT_DIR}/.env" ]]; then
-    log_warn "首次迁移：未找到 ${ENV_FILE_PATH}，正在从 ${PROJECT_DIR}/.env 自动复制（权限 600）"
-    cp -a "${PROJECT_DIR}/.env" "$ENV_FILE_PATH"
-    chmod 0600 "$ENV_FILE_PATH"
-  else
-    log_error "未找到生产配置文件 ${ENV_FILE_PATH}（且源码目录无 .env）"
-    log_error "请先基于 .env.example 创建 ${ENV_FILE_PATH} 并设置权限 chmod 600"
-    exit 1
-  fi
-else
-  # 校验 .env 权限（提醒非 600）
-  env_perm="$(stat -c '%a' "$ENV_FILE_PATH" 2>/dev/null || stat -f '%Lp' "$ENV_FILE_PATH" 2>/dev/null || echo '')"
-  if [[ -n "$env_perm" && "$env_perm" != "600" ]]; then
-    log_warn "${ENV_FILE_PATH} 当前权限为 ${env_perm}，建议执行: chmod 600 ${ENV_FILE_PATH}"
-  fi
+if [[ "$SYNC_SYSTEMD" == false || -n "$ONLY_APPS" ]] && uses_legacy_unit; then
+  log_error "旧 systemd unit 仍加载 ${LEGACY_ENV_FILE}，请使用 ./deploy/deploy.sh -f --sync-systemd 全量迁移"
+  exit 1
+fi
+prepare_deploy_env
+env_perm="$(stat -c '%a' "$ENV_FILE_PATH" 2>/dev/null || stat -f '%Lp' "$ENV_FILE_PATH" 2>/dev/null || echo '')"
+if [[ -n "$env_perm" && "$env_perm" != "600" ]]; then
+  log_warn "${ENV_FILE_PATH} 当前权限为 ${env_perm}，建议执行: chmod 600 ${ENV_FILE_PATH}"
 fi
 
 # 2. 拉取代码并判断是否需要构建

@@ -11,7 +11,8 @@
 └── deploy/                                # 版本化发版与运维脚本
 
 /app/o2stock/                              # 运行部署目录
-├── .env                                   # 生产配置文件（chmod 600，独立于版本，发版绝不覆盖）
+├── configs/                               # 生产配置目录，独立于版本
+│   └── .env                               # 权限 600，发版不覆盖
 ├── current -> /app/o2stock/release/<ver>  # 原子软链，始终指向当前生效版本
 ├── o2stock-api -> current/o2stock-api     # 顶层兼容软链（兼容旧 crontab / 旧 service 路径）
 ├── o2stock-crawler-ol2 -> current/o2stock-crawler-ol2
@@ -35,11 +36,10 @@
 
 所有 6 个二进制均不再内嵌 `.env` 密钥，运行时按以下优先级加载配置（已设置的系统环境变量永远优先，不会被覆盖）：
 
-1. 系统环境变量（含 systemd `EnvironmentFile=/app/o2stock/.env`）
+1. 系统环境变量（含 systemd `EnvironmentFile=/app/o2stock/configs/.env`）
 2. 环境变量 `ENV_FILE` 显式指定的路径
-3. 可执行文件归属部署根目录的 `.env`（当二进制位于 `/app/o2stock/release/<ver>/` 或 `/app/o2stock/` 时，优先读取 `/app/o2stock/.env`，避免在源码目录手动运行线上二进制时误读开发 `.env`）
-4. 当前工作目录 `./.env`（本地开发）
-5. 兜底路径 `/app/o2stock/.env`
+3. 部署程序按可执行文件的实际路径读取部署根目录下的 `configs/.env`。通过 `current` 或顶层软链启动时也使用同一文件。文件缺失或不可读会停止启动，避免误读旧配置或开发配置。
+4. 本地开发读取当前工作目录的 `./.env`，找不到时尝试 `/app/o2stock/configs/.env`。
 
 ---
 
@@ -52,18 +52,14 @@ cd /data/www/o2stock-crawler
 git pull --ff-only
 ```
 
-### 第 2 步：核对生产配置文件 `/app/o2stock/.env`
+### 第 2 步：核对生产配置文件 `/app/o2stock/configs/.env`
 
-> 如果 `/app/o2stock/.env` 尚不存在，执行 `deploy/deploy.sh` 时会自动从 `/data/www/o2stock-crawler/.env` 复制一份并设为 `chmod 600`；建议提前人工核对以下新增/关键项：
+发版脚本自动创建 `/app/o2stock/configs/`。已有 `configs/.env` 时保留原文件。首次初始化时，优先复制旧生产配置 `/app/o2stock/.env`，旧文件不存在时才从 `/data/www/o2stock-crawler/.env` 复制。新文件权限为 `600`。如果两处都没有配置，需先根据 `.env.example` 创建生产配置。
 
-```bash
-# 如尚未复制，可先手动复制并核对
-cp -a /data/www/o2stock-crawler/.env /app/o2stock/.env
-chmod 600 /app/o2stock/.env
-vim /app/o2stock/.env
-```
+如启用了定时发版，请在首次迁移前暂停，避免旧脚本拉取新代码后直接切换版本。更新服务器源码后按第 3 步全量发布并同步 systemd，验证成功后再恢复定时发版。若 crontab、systemd 覆盖配置或其他启动脚本显式设置了 `ENV_FILE`，请移除旧路径或改为新路径。旧文件会留给历史版本回滚使用，后续修改只维护 `configs/.env`。跨迁移版本回滚前需检查旧配置是否仍适用。
 
-请重点检查 `/app/o2stock/.env`：
+请重点核对以下配置项。
+
 - `DEBUG=false`（生产务必关闭；关闭后 `x-debug` 跳过签名自动失效）
 - `JWT_SECRET` 与 `SIGNATURE_SECRET`（确保为强随机密钥，不要使用默认值）
 - `LOG_LEVEL=info`、`LOG_SINK=auto`（默认自动直写 `journald`）
@@ -110,6 +106,7 @@ journalctl --disk-usage
 ```bash
 /app/o2stock/current/o2stock-api --version
 systemctl status o2stock-api
+systemctl show o2stock-api -p EnvironmentFiles
 curl -i http://127.0.0.1:8080/healthz
 journalctl -u o2stock-api -n 30 --no-pager
 ```
@@ -151,7 +148,7 @@ journalctl -u o2stock-api -n 30 --no-pager
 # 跳过 git pull，直接发布本地当前提交
 /data/www/o2stock-crawler/deploy/deploy.sh --no-pull -f
 
-# 修改 /app/o2stock/.env 后，常驻 API 需手动重启生效（定时任务下次触发自动生效）
+# 修改 /app/o2stock/configs/.env 后，常驻 API 需手动重启生效（定时任务下次触发自动生效）
 sudo systemctl restart o2stock-api
 ```
 
@@ -251,8 +248,8 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 六、生产注意事项
 
-1. **修改 `.env` 后的生效时机**：定时任务（`crawler-*`、`ipi`、`nba-lineup`）下次运行自动读取最新 `/app/o2stock/.env`；常驻服务 `o2stock-api` 必须执行 `sudo systemctl restart o2stock-api` 后生效。
-2. **回滚不回滚 `.env`**：`rollback.sh` 仅原子切回二进制版本目录，不改动 `/app/o2stock/.env`；若版本间变更了环境变量格式，回滚前请核对 `.env`。
-3. **权限与安全**：保持 `/app/o2stock/.env` 权限为 `600`；发版完成后可清理源码目录 `/data/www/o2stock-crawler/.env` 中不再需要的明文副本（保留 `.env.example` 即可）。
+1. **修改 `.env` 后的生效时机**：定时任务（`crawler-*`、`ipi`、`nba-lineup`）下次运行自动读取最新 `/app/o2stock/configs/.env`；常驻服务 `o2stock-api` 必须执行 `sudo systemctl restart o2stock-api` 后生效。
+2. **回滚不回滚 `.env`**：`rollback.sh` 仅原子切回二进制版本目录，不改动 `/app/o2stock/configs/.env`；若版本间变更了环境变量格式，回滚前请核对 `.env`。
+3. **权限与安全**：保持 `/app/o2stock/configs/.env` 权限为 `600`；发版完成后可清理源码目录 `/data/www/o2stock-crawler/.env` 中不再需要的明文副本（保留 `.env.example` 即可）。
 4. **验证 `DEBUG=false`**：本次加固后，`x-debug` 跳过签名与 `/debug/wechat/breakeven` 仅在 `DEBUG=true` 时生效；若生产 `.env` 之前误保留了 `DEBUG=true`，务必改为 `false`。
 5. **并发防踩踏**：`deploy.sh` 使用 `/tmp/o2stock-deploy.lock`（`flock`）互斥锁，若同时存在定时发版与人工发版，后者会直接提示退出，不会损坏 `current` 或 `release`。

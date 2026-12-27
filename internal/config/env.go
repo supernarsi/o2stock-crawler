@@ -9,8 +9,10 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const defaultDeployRoot = "/app/o2stock"
+
 // DefaultDeployEnvPath 服务器生产部署固定配置文件路径。
-const DefaultDeployEnvPath = "/app/o2stock/.env"
+const DefaultDeployEnvPath = defaultDeployRoot + "/configs/.env"
 
 // EnvLoadResult 描述本次环境变量文件加载结果。
 type EnvLoadResult struct {
@@ -21,9 +23,9 @@ type EnvLoadResult struct {
 // LoadEnv 按确定优先级加载运行时环境变量（不会覆盖已存在的系统环境变量）：
 //  1. 显式指定的 ENV_FILE（若配置但文件不可读则返回错误）
 //  2. 若当前可执行文件位于部署目录（如 /app/o2stock/release/<ver>/<bin> 或 /app/o2stock/<bin>），
-//     优先加载归属部署目录下的 .env，避免在源码目录手动运行线上二进制时误读开发 .env
+//     只加载部署目录下的 configs/.env，避免误读旧配置或开发配置
 //  3. 当前工作目录 ./.env（本地开发）
-//  4. 兜底路径 /app/o2stock/.env
+//  4. 本地未找到配置时兜底使用 /app/o2stock/configs/.env
 //
 // 此外会保留 LoadEmbedded() 兼容兜底（不再由构建脚本主动注入，默认为空）。
 func LoadEnv() (EnvLoadResult, error) {
@@ -43,15 +45,18 @@ func loadEnvWithContext(explicitEnvFile, exePath, cwd, defaultDeployPath string)
 		return EnvLoadResult{Path: explicit, Source: "env_file"}, nil
 	}
 
+	if deployEnv := detectDeployEnvPath(exePath); deployEnv != "" {
+		if err := godotenv.Load(deployEnv); err != nil {
+			return EnvLoadResult{}, fmt.Errorf("load deploy env file %q: %T", deployEnv, err)
+		}
+		return EnvLoadResult{Path: deployEnv, Source: "deploy_dir"}, nil
+	}
+
 	type candidate struct {
 		path   string
 		source string
 	}
-	candidates := make([]candidate, 0, 3)
-
-	if deployEnv := detectDeployEnvPath(exePath); deployEnv != "" {
-		candidates = append(candidates, candidate{path: deployEnv, source: "deploy_dir"})
-	}
+	candidates := make([]candidate, 0, 2)
 	if cwd != "" {
 		candidates = append(candidates, candidate{path: filepath.Join(cwd, ".env"), source: "cwd"})
 	}
@@ -80,11 +85,7 @@ func loadEnvWithContext(explicitEnvFile, exePath, cwd, defaultDeployPath string)
 	return EnvLoadResult{Source: "none"}, nil
 }
 
-// detectDeployEnvPath 根据可执行文件真实路径推导所属部署根目录的 .env。
-// 支持以下结构：
-//   - <deploy_root>/release/<version>/<binary> -> <deploy_root>/.env
-//   - <deploy_root>/current/<binary>           -> <deploy_root>/.env
-//   - /app/o2stock/<binary>                    -> /app/o2stock/.env
+// detectDeployEnvPath 根据可执行文件真实路径推导部署配置路径，独立于启动时的工作目录。
 func detectDeployEnvPath(exePath string) string {
 	if strings.TrimSpace(exePath) == "" {
 		return ""
@@ -96,37 +97,15 @@ func detectDeployEnvPath(exePath string) string {
 	resolved = filepath.Clean(resolved)
 	dir := filepath.Dir(resolved)
 
-	// 情况 1：<deploy_root>/release/<version>/<bin>
 	parent := filepath.Dir(dir)
-	if filepath.Base(parent) == "release" {
-		root := filepath.Dir(parent)
-		candidate := filepath.Join(root, ".env")
-		if fileExists(candidate) {
-			return candidate
-		}
+	switch {
+	case filepath.Base(parent) == "release": // <root>/release/<version>/<bin>
+		return filepath.Join(filepath.Dir(parent), "configs", ".env")
+	case filepath.Base(dir) == "current": // <root>/current/<bin>
+		return filepath.Join(parent, "configs", ".env")
+	case dir == defaultDeployRoot || strings.HasPrefix(dir, defaultDeployRoot+string(filepath.Separator)):
+		return DefaultDeployEnvPath
+	default:
+		return ""
 	}
-
-	// 情况 2：<deploy_root>/current/<bin>
-	if filepath.Base(dir) == "current" {
-		root := filepath.Dir(dir)
-		candidate := filepath.Join(root, ".env")
-		if fileExists(candidate) {
-			return candidate
-		}
-	}
-
-	// 情况 3：位于 /app/o2stock 目录下
-	defaultDir := filepath.Dir(DefaultDeployEnvPath)
-	if dir == defaultDir || strings.HasPrefix(dir, defaultDir+string(filepath.Separator)) {
-		if fileExists(DefaultDeployEnvPath) {
-			return DefaultDeployEnvPath
-		}
-	}
-
-	return ""
-}
-
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }

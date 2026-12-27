@@ -11,7 +11,7 @@ User=root
 Group=root
 
 WorkingDirectory=/app/o2stock
-EnvironmentFile=/app/o2stock/.env
+EnvironmentFile=/app/o2stock/configs/.env
 ExecStart=/app/o2stock/current/o2stock-api
 
 # 优雅停机（与程序内 SIGTERM 10s 连接排空配合）

@@ -22,4 +22,4 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 "${SCRIPT_DIR}/deploy/build.sh" --out-dir "$TMP_DIR" --only "$TARGET_CMD"
 mv -f "${TMP_DIR}/${TARGET_CMD}" "${SCRIPT_DIR}/${OUTPUT_NAME}"
-echo "Build complete: ${OUTPUT_NAME} (runtime config loaded from .env / /app/o2stock/.env)"
+echo "Build complete: ${OUTPUT_NAME} (runtime config loaded from .env / /app/o2stock/configs/.env)"

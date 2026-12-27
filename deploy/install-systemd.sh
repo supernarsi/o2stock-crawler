@@ -36,6 +36,7 @@ if [[ ! -f "$UNIT_SRC" ]]; then
   exit 1
 fi
 
+prepare_deploy_env
 log_info "安装 systemd unit: ${UNIT_DST}"
 install -m 0644 "$UNIT_SRC" "$UNIT_DST.tmp.$$"
 mv -f "$UNIT_DST.tmp.$$" "$UNIT_DST"
@@ -47,7 +48,7 @@ if [[ "$NO_RESTART" == false ]]; then
   if [[ -x "${CURRENT_LINK}/${API_SERVICE_NAME}" ]]; then
     log_info "重启 ${API_SERVICE_NAME}..."
     systemctl restart "$API_SERVICE_NAME"
-    healthcheck_api "$ENV_FILE_PATH" 15
+    healthcheck_api 15
   else
     log_warn "尚未部署 ${CURRENT_LINK}/${API_SERVICE_NAME}，请先执行 ./deploy/deploy.sh -f"
   fi

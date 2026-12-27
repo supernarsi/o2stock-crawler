@@ -20,7 +20,7 @@ go mod tidy
 # 仅构建单个组件
 ./deploy/build.sh --only o2stock-api
 
-# 服务器一键版本化发版（/app/o2stock/release/ + /app/o2stock/.env）
+# 服务器一键版本化发版（/app/o2stock/release/ + /app/o2stock/configs/.env）
 sudo ./deploy/deploy.sh -f
 
 # 运行各程序
@@ -129,7 +129,7 @@ docs/                   # 需求/设计/技术文档（外部软链）
 ### 配置与安全
 
 - **禁止提交** `.env` 或任何 secrets；**禁止将 `.env` 内嵌进二进制**
-- 生产统一读取 `/app/o2stock/.env`（权限 `600`），本地开发读取 `./.env`
+- 生产统一读取 `/app/o2stock/configs/.env`（权限 `600`），本地开发读取 `./.env`
 - 临时构建产物（如 `./dist` 或单测临时文件）使用后删除
 
 ---

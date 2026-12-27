@@ -17,7 +17,7 @@ go mod tidy
 ./deploy/build.sh
 ./deploy/build.sh --only o2stock-api
 
-# 服务器一键版本化发版（/app/o2stock/release/ + /app/o2stock/.env）
+# 服务器一键版本化发版（/app/o2stock/release/ + /app/o2stock/configs/.env）
 sudo ./deploy/deploy.sh -f
 
 # 查看历史版本与回滚
@@ -67,7 +67,7 @@ deploy/                       # 构建、发版、回滚脚本、systemd unit �
 ## 配置与环境变量
 
 程序统一调用 `config.LoadEnv()` 加载运行时配置（不再内嵌 `.env`），优先级：
-`系统环境变量 > ENV_FILE > 部署目录 .env (/app/o2stock/.env) > ./.env`。
+系统环境变量优先，其次为显式指定的 `ENV_FILE`。部署程序默认只读 `/app/o2stock/configs/.env`，本地开发优先读取 `./.env`。
 
 核心环境变量（完整清单见 `.env.example`）：
 - **运行与日志**：`DEBUG`, `API_ADDR`, `LOG_LEVEL`, `LOG_SINK`, `LOG_FORMAT`, `LOG_ADD_SOURCE`, `ENV_FILE`

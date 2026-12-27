@@ -106,11 +106,14 @@ journalctl -t o2stock-api -t o2stock-crawler-ol2 -p err --since today
 
 ## 构建与生产发版
 
-生产服务器固定部署在 `/app/o2stock/`，运行时配置独立存放在 `/app/o2stock/.env`，历史版本存放在 `/app/o2stock/release/` 并通过 `/app/o2stock/current` 原子切换（带健康检查与失败自动回滚）。
+生产服务器固定部署在 `/app/o2stock/`，运行时配置独立存放在 `/app/o2stock/configs/.env`，历史版本存放在 `/app/o2stock/release/` 并通过 `/app/o2stock/current` 原子切换（带健康检查与失败自动回滚）。
 
 ```bash
 # 本地构建全部组件至 ./dist（不内嵌 .env）
 ./deploy/build.sh
+
+# 首次迁移至 configs/.env 时，先更新服务器源码，再全量发版并同步 systemd
+sudo ./deploy/deploy.sh -f --sync-systemd
 
 # 服务器一键发版（拉取代码 -> 构建到 release/<ver> -> 原子切换 -> 重启 API 并探活）
 sudo ./deploy/deploy.sh -f
