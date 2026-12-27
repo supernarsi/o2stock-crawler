@@ -200,7 +200,48 @@ journalctl -t o2stock-crawler-ol2 MODULE=price_notify -n 50
 
 ---
 
-## 五、生产注意事项
+## 五、Nginx 反向代理配置
+
+仓库内置参考配置：[deploy/nginx/o2stock-api.themars.top.conf](./nginx/o2stock-api.themars.top.conf)（对应服务器路径 `/etc/nginx/sites-enabled/o2stock-api.themars.top.conf`）。
+
+### 更新与重载命令
+
+```bash
+# 确保日志目录存在
+sudo mkdir -p /data/log/nginx/o2stock
+
+# 同步配置后务必先测试语法再重载
+sudo cp /data/www/o2stock-crawler/deploy/nginx/o2stock-api.themars.top.conf \
+  /etc/nginx/sites-enabled/o2stock-api.themars.top.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 关键配置说明
+
+1. **`client_max_body_size 2m`**：与后端 `SignatureMiddleware` / `DecodeJSONBody` 的 2MB 上限对齐，直接在边缘挡掉异常大包。
+2. **`location ^~ /debug/ { return 404; }`**：公网层禁止访问调试接口，与后端 `DEBUG=true` 校验形成双保险。
+3. **`proxy_set_header X-Request-Id $request_id`**：透传 Nginx 请求 ID 给 Go `RequestIDMiddleware`，便于串联 Nginx 日志与 `journalctl -u o2stock-api REQUEST_ID=...`。
+4. **`X-Forwarded-For` 防伪造**：若服务器直连公网（前方无 CDN/SLB），设为 `proxy_set_header X-Forwarded-For $remote_addr;` 可防止客户端伪造请求头骗过 `ClientMiddleware`；若前方接入了 CDN/SLB，则使用 `$proxy_add_x_forwarded_for`。
+5. **Nginx 自定义路径日志轮转（2C2G 必查）**：系统默认 `/etc/logrotate.d/nginx` 通常只轮转 `/var/log/nginx/*.log`，**不会**自动轮转 `/data/log/nginx/o2stock/*.log`！请确认已添加类似 `/etc/logrotate.d/nginx-custom`：
+   ```text
+   /data/log/nginx/*/*.log {
+       daily
+       missingok
+       rotate 14
+       compress
+       delaycompress
+       notifempty
+       create 0640 nginx adm
+       sharedscripts
+       postrotate
+           [ -s /run/nginx.pid ] && kill -USR1 $(cat /run/nginx.pid)
+       endscript
+   }
+   ```
+
+---
+
+## 六、生产注意事项
 
 1. **修改 `.env` 后的生效时机**：定时任务（`crawler-*`、`ipi`、`nba-lineup`）下次运行自动读取最新 `/app/o2stock/.env`；常驻服务 `o2stock-api` 必须执行 `sudo systemctl restart o2stock-api` 后生效。
 2. **回滚不回滚 `.env`**：`rollback.sh` 仅原子切回二进制版本目录，不改动 `/app/o2stock/.env`；若版本间变更了环境变量格式，回滚前请核对 `.env`。
