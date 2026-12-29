@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,7 +52,6 @@ func TestJournaldHandler_EncodingAndFields(t *testing.T) {
 	text := string(raw)
 
 	mustContain := []string{
-		"MESSAGE=request slow\n",
 		"PRIORITY=4\n",
 		"SYSLOG_IDENTIFIER=o2stock-api\n",
 		"APP_VERSION=1.2.1\n",
@@ -65,6 +65,23 @@ func TestJournaldHandler_EncodingAndFields(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("expected journal payload to contain %q, got:\n%s", want, text)
 		}
+	}
+
+	// 验证 MESSAGE 为单行合法 JSON，包含 level/msg/request_id 及结构化字段
+	msgLine, _, found := strings.Cut(text, "\n")
+	if !found || !strings.HasPrefix(msgLine, "MESSAGE=") {
+		t.Fatalf("expected first line to be MESSAGE=..., got:\n%s", text)
+	}
+	var msgJSON map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(msgLine, "MESSAGE=")), &msgJSON); err != nil {
+		t.Fatalf("expected MESSAGE to be valid JSON, err=%v, raw=%s", err, msgLine)
+	}
+	if msgJSON["level"] != "WARN" || msgJSON["msg"] != "request slow" || msgJSON["request_id"] != "req-12345" || msgJSON["module"] != "auth" {
+		t.Fatalf("unexpected MESSAGE JSON fields: %+v", msgJSON)
+	}
+	httpGroup, ok := msgJSON["http"].(map[string]any)
+	if !ok || httpGroup["method"] != "GET" || httpGroup["status"] != float64(200) {
+		t.Fatalf("expected http group in MESSAGE JSON, got: %+v", msgJSON)
 	}
 
 	// 验证多行字段使用 systemd 二进制长度编码：HTTP_DETAIL\n<uint64-le><bytes>\n

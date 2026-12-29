@@ -89,9 +89,28 @@ func TestHTTPLogExcludesQuery(t *testing.T) {
 	var b bytes.Buffer
 	prev := slog.Default()
 	defer slog.SetDefault(prev)
-	slog.SetDefault(slog.New(slog.NewTextHandler(&b, nil)))
-	Logging(func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), httptest.NewRequest("GET", "/players?secret=PRIVATE_QUERY", nil))
-	if strings.Contains(b.String(), "PRIVATE_QUERY") || !strings.Contains(b.String(), "/players") {
-		t.Fatal(b.String())
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&b, nil)))
+	h := RequestIDMiddleware(ClientMiddleware(Logging(func(w http.ResponseWriter, r *http.Request) {
+		SetClientUserID(r.Context(), 42)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})))
+	req := httptest.NewRequest("GET", "/players?secret=PRIVATE_QUERY", nil)
+	req.Header.Set("X-Request-Id", "req-test-01")
+	req.Header.Set("x-app-version", "1.2.2")
+	req.RemoteAddr = "127.0.0.1:12345"
+	w := httptest.NewRecorder()
+	h(w, req)
+	out := b.String()
+	for _, want := range []string{`"msg":"http_request"`, `"method":"GET"`, `"path":"/players"`, `"status":200`, `"latency_ms":`, `"client_ip":"127.0.0.1"`, `"user_id":42`, `"app_version":"1.2.2"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in log output, got: %s", want, out)
+		}
+	}
+	if w.Header().Get(RequestIDHeader) != "req-test-01" {
+		t.Fatalf("expected X-Request-Id header preserved, got %q", w.Header().Get(RequestIDHeader))
+	}
+	if strings.Contains(out, "PRIVATE_QUERY") {
+		t.Fatalf("query leaked into log output: %s", out)
 	}
 }

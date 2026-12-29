@@ -27,7 +27,14 @@ type journalWriter interface {
 	Close() error
 }
 
+type handlerOp struct {
+	group string
+	attrs []slog.Attr
+}
+
 // journaldHandler 将 slog.Record 编码为 systemd Journal Native Protocol 发送。
+// MESSAGE 字段输出标准单行 JSON（与 journalctl -o cat | jq 完美兼容），
+// 同时保留原生 PRIORITY 与结构化 journald 字段以支持 -p 级别和 FIELD=VALUE 过滤。
 type journaldHandler struct {
 	writer    journalWriter
 	app       string
@@ -35,6 +42,7 @@ type journaldHandler struct {
 	level     slog.Level
 	addSource bool
 	preFields []journalField
+	preOps    []handlerOp
 	groups    []string
 	fallback  io.Writer
 }
@@ -64,6 +72,7 @@ func (h *journaldHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	for _, a := range attrs {
 		appendJournalAttr(&clone.preFields, h.groups, a)
 	}
+	clone.preOps = append(slices.Clone(h.preOps), handlerOp{attrs: slices.Clone(attrs)})
 	return &clone
 }
 
@@ -75,6 +84,7 @@ func (h *journaldHandler) WithGroup(name string) slog.Handler {
 	clone.groups = make([]string, 0, len(h.groups)+1)
 	clone.groups = append(clone.groups, h.groups...)
 	clone.groups = append(clone.groups, name)
+	clone.preOps = append(slices.Clone(h.preOps), handlerOp{group: name})
 	return &clone
 }
 
@@ -97,9 +107,17 @@ type journalField struct {
 }
 
 func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []journalField {
-	fields := make([]journalField, 0, 12+len(h.preFields)+r.NumAttrs())
+	attrFields := make([]journalField, 0, len(h.preFields)+r.NumAttrs())
+	attrFields = append(attrFields, h.preFields...)
+	r.Attrs(func(a slog.Attr) bool {
+		appendJournalAttr(&attrFields, h.groups, a)
+		return true
+	})
+
+	reqID := RequestIDFromContext(ctx)
+	fields := make([]journalField, 0, 12+len(attrFields))
 	fields = append(fields,
-		journalField{key: "MESSAGE", value: r.Message},
+		journalField{key: "MESSAGE", value: h.formatJSONMessage(ctx, r, reqID)},
 		journalField{key: "PRIORITY", value: strconv.Itoa(slogLevelToSyslogPriority(r.Level))},
 	)
 	if h.app != "" {
@@ -108,7 +126,7 @@ func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []jo
 	if h.version != "" {
 		fields = append(fields, journalField{key: "APP_VERSION", value: h.version})
 	}
-	if reqID := RequestIDFromContext(ctx); reqID != "" {
+	if reqID != "" {
 		fields = append(fields, journalField{key: "REQUEST_ID", value: reqID})
 	}
 	if (h.addSource || r.Level >= slog.LevelError) && r.PC != 0 {
@@ -125,12 +143,64 @@ func (h *journaldHandler) collectFields(ctx context.Context, r slog.Record) []jo
 		}
 	}
 
-	fields = append(fields, h.preFields...)
+	fields = append(fields, attrFields...)
+	return fields
+}
+
+// formatJSONMessage 使用标准 slog.JSONHandler 生成单行 JSON 作为 journald MESSAGE，
+// 使 journalctl -t <app> -f 直接可读且可直接配合 journalctl -o cat | jq 排障。
+func (h *journaldHandler) formatJSONMessage(ctx context.Context, r slog.Record, reqID string) string {
+	var buf bytes.Buffer
+	var jh slog.Handler = slog.NewJSONHandler(&buf, &slog.HandlerOptions{
+		Level:       slog.LevelDebug,
+		AddSource:   h.addSource,
+		ReplaceAttr: sanitizeAttr,
+	})
+	if reqID != "" && !recordHasKey(r, "request_id") && !opsHasTopLevelKey(h.preOps, "request_id") {
+		jh = jh.WithAttrs([]slog.Attr{slog.String("request_id", reqID)})
+	}
+	for _, op := range h.preOps {
+		if op.group != "" {
+			jh = jh.WithGroup(op.group)
+		} else if len(op.attrs) > 0 {
+			jh = jh.WithAttrs(op.attrs)
+		}
+	}
+	if err := jh.Handle(ctx, r.Clone()); err != nil {
+		return r.Message
+	}
+	return string(bytes.TrimRight(buf.Bytes(), "\r\n"))
+}
+
+func opsHasTopLevelKey(ops []handlerOp, key string) bool {
+	inGroup := false
+	for _, op := range ops {
+		if op.group != "" {
+			inGroup = true
+			continue
+		}
+		if inGroup {
+			continue
+		}
+		for _, a := range op.attrs {
+			if a.Key == key {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func recordHasKey(r slog.Record, key string) bool {
+	found := false
 	r.Attrs(func(a slog.Attr) bool {
-		appendJournalAttr(&fields, h.groups, a)
+		if a.Key == key {
+			found = true
+			return false
+		}
 		return true
 	})
-	return fields
+	return found
 }
 
 func appendJournalAttr(fields *[]journalField, groups []string, a slog.Attr) {

@@ -96,6 +96,7 @@ func (c *AuthController) Middleware(next http.HandlerFunc) http.HandlerFunc {
 				if refreshErr == nil {
 					w.Header().Set("X-New-Token", newToken)
 					w.Header().Set("Access-Control-Expose-Headers", "X-New-Token,X-Request-Id")
+					middleware.SetClientUserID(r.Context(), newUserID)
 					ctx := context.WithValue(r.Context(), userIDContextKey{}, newUserID)
 					next(w, r.WithContext(ctx))
 					return
@@ -117,6 +118,7 @@ func (c *AuthController) Middleware(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
+		middleware.SetClientUserID(r.Context(), userID)
 		ctx := context.WithValue(r.Context(), userIDContextKey{}, userID)
 		next(w, r.WithContext(ctx))
 	}
@@ -139,6 +141,7 @@ func (c *AuthController) OptionalMiddleware(next http.HandlerFunc) http.HandlerF
 							w.Header().Set("Access-Control-Expose-Headers", "X-New-Token,X-Request-Id")
 						}
 					}
+					middleware.SetClientUserID(r.Context(), userID)
 					ctx := context.WithValue(r.Context(), userIDContextKey{}, userID)
 					next(w, r.WithContext(ctx))
 					return
@@ -146,6 +149,7 @@ func (c *AuthController) OptionalMiddleware(next http.HandlerFunc) http.HandlerF
 					if newToken, newUserID, refreshErr := c.authService.RefreshToken(token); refreshErr == nil {
 						w.Header().Set("X-New-Token", newToken)
 						w.Header().Set("Access-Control-Expose-Headers", "X-New-Token,X-Request-Id")
+						middleware.SetClientUserID(r.Context(), newUserID)
 						ctx := context.WithValue(r.Context(), userIDContextKey{}, newUserID)
 						next(w, r.WithContext(ctx))
 						return

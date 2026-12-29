@@ -194,7 +194,12 @@ journalctl -t o2stock-api -t o2stock-crawler-ol2 -t o2stock-crawler-tx \
   -p err --since today
 
 # 按请求追踪 ID 查整条链路（含 HTTP 日志、鉴权与慢 SQL/报错 SQL）
-journalctl -u o2stock-api REQUEST_ID=9f3a1c2d4e5b6a70 -o json-pretty
+journalctl -u o2stock-api REQUEST_ID=9f3a1c2d4e5b6a70 -o cat
+
+# 配合 jq 实时高亮/筛选 JSON 日志（与 hikemap-api 排障体验完全一致）
+journalctl -t o2stock-api -f -o cat | jq .
+journalctl -t o2stock-api --since today -o cat | jq 'select(.msg == "http_request" and .status >= 400)'
+journalctl -t o2stock-api --since today -o cat | jq 'select(.msg == "http_request" and .latency_ms > 200)'
 
 # 查看 GORM 慢 SQL（>200ms）与数据库错误
 journalctl -u o2stock-api MODULE=gorm -p warning --since "24 hours ago"

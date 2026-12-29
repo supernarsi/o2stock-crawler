@@ -9,19 +9,20 @@ import (
 
 type responseRecorder struct {
 	http.ResponseWriter
-	status int
-	bytes  int
+	status      int
+	wroteHeader bool
 }
 
 func (rw *responseRecorder) WriteHeader(code int) {
-	rw.status = code
+	if !rw.wroteHeader {
+		rw.status = code
+		rw.wroteHeader = true
+	}
 	rw.ResponseWriter.WriteHeader(code)
 }
 
-func (rw *responseRecorder) Write(b []byte) (int, error) {
-	n, err := rw.ResponseWriter.Write(b)
-	rw.bytes += n
-	return n, err
+func (rw *responseRecorder) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
 }
 
 func Logging(next http.HandlerFunc) http.HandlerFunc {
@@ -30,21 +31,20 @@ func Logging(next http.HandlerFunc) http.HandlerFunc {
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		next(rec, r)
 		dur := time.Since(start)
+		latencyMs := float64(dur.Microseconds()) / 1000.0
 
 		attrs := []slog.Attr{
-			slog.String("module", "http"),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", rec.status),
-			slog.Int("bytes", rec.bytes),
-			slog.Int64("duration_ms", dur.Milliseconds()),
+			slog.Float64("latency_ms", latencyMs),
 		}
 		if client := MustGetClient(r.Context()); client != nil {
 			if len(client.IP) > 0 {
 				attrs = append(attrs, slog.String("client_ip", net.IP(client.IP).String()))
 			}
-			if client.OS != 0 {
-				attrs = append(attrs, slog.Int("client_os", client.OS))
+			if client.UserID > 0 {
+				attrs = append(attrs, slog.Uint64("user_id", uint64(client.UserID)))
 			}
 			if client.AppVersion != "" {
 				attrs = append(attrs, slog.String("app_version", client.AppVersion))
@@ -58,6 +58,6 @@ func Logging(next http.HandlerFunc) http.HandlerFunc {
 		case rec.status >= http.StatusBadRequest:
 			level = slog.LevelWarn
 		}
-		slog.LogAttrs(r.Context(), level, "http request", attrs...)
+		slog.LogAttrs(r.Context(), level, "http_request", attrs...)
 	}
 }

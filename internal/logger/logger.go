@@ -91,7 +91,7 @@ type contextAttrHandler struct {
 }
 
 func (h *contextAttrHandler) Handle(ctx context.Context, r slog.Record) error {
-	if reqID := RequestIDFromContext(ctx); reqID != "" {
+	if reqID := RequestIDFromContext(ctx); reqID != "" && !recordHasKey(r, "request_id") {
 		r = r.Clone()
 		r.AddAttrs(slog.String("request_id", reqID))
 	}

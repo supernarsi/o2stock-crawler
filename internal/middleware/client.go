@@ -16,6 +16,7 @@ type Client struct {
 	ReqTime         time.Time  // 服务端请求接收时间
 	ClientTimestamp *time.Time // 客户端请求时间戳，来自 x-timestamp（unix 秒），未提供或解析失败为 nil
 	AppVersion      string     // x-app-version：客户端版本号，用于接口兼容（如 bbr 版本判断）
+	UserID          uint       // 鉴权通过后由 Auth 中间件回填，便于访问日志记录有效用户标识
 }
 
 type contextKey struct{}
@@ -50,6 +51,13 @@ func MustGetClient(ctx context.Context) *Client {
 		return &Client{}
 	}
 	return c
+}
+
+// SetClientUserID 在鉴权通过后将 UserID 回填到请求级 Client，供外层 Logging 中间件记录。
+func SetClientUserID(ctx context.Context, userID uint) {
+	if c, ok := GetClientFromContext(ctx); ok && c != nil {
+		c.UserID = userID
+	}
 }
 
 func parseClientTimestamp(s string) *time.Time {
